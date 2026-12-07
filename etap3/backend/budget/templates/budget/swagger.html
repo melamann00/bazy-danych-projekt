@@ -1,0 +1,87 @@
+{% extends "drf_spectacular/swagger_ui.html" %}
+{% load static %}
+{% block head %}
+<title>{{ title }}</title>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" type="image/svg+xml" href="{% static 'budget/docs/favicon.svg' %}">
+<link rel="stylesheet" href="{{ swagger_ui_css }}">
+<link rel="stylesheet" href="{% static 'budget/docs/docs.css' %}">
+{% endblock head %}
+
+{% block body %}
+<header class="hero">
+  <div class="wrap">
+    <nav class="topnav">
+      <a class="brand" href="{% url 'swagger-ui' %}">
+        <img src="{% static 'budget/docs/favicon.svg' %}" alt="" width="30" height="30">
+        <span>Budżet domowy <small>API</small></span>
+      </a>
+      <div class="navlinks">
+        <a href="{% url 'redoc' %}">ReDoc</a>
+        <a href="{% url 'schema' %}" download="openapi.yaml">OpenAPI (YAML)</a>
+        <a href="{% url 'admin:index' %}">Panel admina</a>
+        <a href="{{ repo_url }}" target="_blank" rel="noopener">GitHub ↗</a>
+      </div>
+    </nav>
+    <div class="hero-body">
+      <div>
+        <p class="eyebrow">Bazy Danych · Politechnika Wrocławska · Etap 3</p>
+        <h1>Aplikacja do zarządzania budżetem domowym</h1>
+        <p class="lead">REST API: transakcje, przelewy, limity miesięczne, reguły cykliczne, cele oszczędnościowe
+          i raporty. Kwoty w groszach (<code>*_gr</code>). Dane gospodarstwa pod
+          <code>/api/households/{id}/…</code>, dostępne tylko dla jego członków.</p>
+        <ul class="badges">
+          <li>Django 5.2</li><li>DRF</li><li>SQLite · WAL</li><li>JWT</li><li>OpenAPI 3</li>
+        </ul>
+      </div>
+      <p class="team">Jan Nowak 284138<br>Kacper Kobylarczyk 284167<br><span>mgr inż. Michał Jaroszczuk</span></p>
+    </div>
+  </div>
+</header>
+
+<main class="wrap panels">
+  <section class="card login-card" id="login-card">
+    <h2><span class="step">1</span> Zaloguj się</h2>
+    <form id="login-form" autocomplete="on">
+      <label>Login<input name="username" required value="{{ demo_login.username|default:'' }}"></label>
+      <label>Hasło<input name="password" type="password" required value="{{ demo_login.password|default:'' }}"></label>
+      <button type="submit" class="ui-btn">Zaloguj i autoryzuj</button>
+    </form>
+    <div id="session" class="session" hidden>
+      <p>Zalogowano jako <strong id="session-user"></strong></p>
+      <p class="muted">Token JWT jest już wpisany w Swagger UI – możesz od razu używać „Try it out”.</p>
+      <ul id="households" class="households"></ul>
+      <button type="button" id="logout" class="ui-btn ui-btn-ghost">Wyloguj</button>
+    </div>
+    <p id="login-error" class="error" hidden></p>
+    {% if demo_login %}<p class="muted small">Konta demo (<code>manage.py seed_demo</code>): jan, kacper, ewa · hasło Budzet2026!</p>{% endif %}
+  </section>
+
+  <section class="card map-card">
+    <h2><span class="step">2</span> Wybierz operację z Etapu 2</h2>
+    <p class="muted">Kliknięcie rozwija operację poniżej.</p>
+    <div class="chips">
+      {% for code, label, tag, op in operation_map %}
+      <button type="button" class="chip {% if code|slice:':1' == 'T' %}chip-t{% elif code|slice:':1' == 'Q' %}chip-q{% else %}chip-u{% endif %}"
+              data-tag="{{ tag }}" data-op="{{ op }}"><b>{{ code }}</b> {{ label }}</button>
+      {% endfor %}
+    </div>
+  </section>
+</main>
+
+<div class="wrap"><h2 class="section-title"><span class="step">3</span> Wszystkie punkty końcowe</h2></div>
+<div id="swagger-ui" class="wrap"></div>
+
+<footer class="wrap footer">
+  Błędy zwracane są jako <code>{"error": {"code", "message", "fields"}}</code> ·
+  <a href="{% url 'redoc' %}">dokumentacja w formie strony (ReDoc)</a>
+</footer>
+
+<script src="{{ swagger_ui_bundle }}"></script>
+<script src="{{ swagger_ui_standalone }}"></script>
+<script>
+{% include template_name_js %}
+</script>
+<script src="{% static 'budget/docs/docs.js' %}"></script>
+{% endblock %}

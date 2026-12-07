@@ -1,419 +1,705 @@
-"""Transakcje T1-T8 (odpowiednik procedur składowanych). Każda operacja = jedna transakcja bazy
-(@transaction.atomic + BEGIN IMMEDIATE); saldo zmieniane wyrażeniem UPDATE ... SET balance_gr = balance_gr + ?."""
+from __future__ import annotations
 import logging
-from datetime import date
-
-from django.db import IntegrityError, connection, transaction
-from django.db.models import F, Sum
+from dataclasses import dataclass, field
+from datetime import date, timedelta
+from django.contrib.auth.password_validation import validate_password
+from django.db import IntegrityError, transaction
+from django.db.models import F, Q, Sum
 from django.utils import timezone
-
 from . import dates
-from .exceptions import BusinessRuleViolation, Conflict, Forbidden, NotFound
-from .models import (Account, BudgetUsageView, Category, GoalContribution, Household, HouseholdMember,
-                     MonthlyLimit, RecurringRule, SavingsGoal, Tag, Transaction, TransactionTag, AppUser)
+from .exceptions import (
+    ServiceConflict,
+    ServiceError,
+    ServiceNotFound,
+    ServicePermissionError,
+    translate_integrity_error,
+)
+from .models import (
+    Account,
+    BudgetUsage,
+    Category,
+    GoalContribution,
+    Household,
+    HouseholdMember,
+    MonthlyLimit,
+    RecurringRule,
+    SavingsGoal,
+    Tag,
+    Transaction,
+    User,
+    UserProfile,
+)
 
-log = logging.getLogger(__name__)
-MAX_AMOUNT_GR = 10**12
+logger = logging.getLogger("budget")
 
+_UNSET = object()
 
-# ---------- autoryzacja i walidacje wspólne ----------
-def get_membership(user, household_id, *, admin=False):
-    m = HouseholdMember.objects.filter(household_id=household_id, user=user, status="active", is_active=True,
-                                       household__is_active=True).first()
-    if not m:
-        raise NotFound("Nie znaleziono gospodarstwa.")
-    if admin and m.role != "admin":
-        raise Forbidden("Ta operacja wymaga roli administratora.")
-    return m
+DEFAULT_CATEGORIES = [
+    ("Jedzenie", "expense"),
+    ("Mieszkanie", "expense"),
+    ("Transport", "expense"),
+    ("Zdrowie", "expense"),
+    ("Rozrywka", "expense"),
+    ("Rachunki i abonamenty", "expense"),
+    ("Inne wydatki", "expense"),
+    ("Wynagrodzenie", "income"),
+    ("Inne przychody", "income"),
+]
 
+def get_active_membership(user: User, household_id: int) -> HouseholdMember:
+    membership = (
+        HouseholdMember.objects.select_related("household")
+        .filter(
+            user=user,
+            household_id=household_id,
+            household__is_active=True,
+            status=HouseholdMember.Status.ACTIVE,
+            is_active=True,
+        )
+        .first()
+    )
+    if membership is None:
+        raise ServiceNotFound("Gospodarstwo nie istnieje lub nie jesteś jego członkiem.")
+    return membership
 
-def assert_member(user, household_id):
-    return get_membership(user, household_id)
+def assert_member(user: User, household_id: int) -> HouseholdMember:
+    return get_active_membership(user, household_id)
 
+def assert_admin(user: User, household_id: int) -> HouseholdMember:
+    membership = get_active_membership(user, household_id)
+    if membership.role != HouseholdMember.Role.ADMIN:
+        raise ServicePermissionError("Operacja wymaga roli administratora gospodarstwa.")
+    return membership
 
-def _validate_amount(amount_gr, field="amount_gr"):
-    if not isinstance(amount_gr, int) or isinstance(amount_gr, bool) or amount_gr <= 0:
-        raise BusinessRuleViolation("Kwota musi być dodatnią liczbą całkowitą (w groszach).", field)
-    if amount_gr > MAX_AMOUNT_GR:
-        raise BusinessRuleViolation("Kwota jest zbyt duża.", field)
+def _validate_amount(amount_gr, field_name="amount_gr"):
+    if isinstance(amount_gr, bool) or not isinstance(amount_gr, int):
+        raise ServiceError("Kwota musi być liczbą całkowitą w groszach.", field=field_name)
+    if amount_gr <= 0:
+        raise ServiceError("Kwota musi być większa od zera.", field=field_name)
+    if amount_gr > 10**12:
+        raise ServiceError("Kwota jest zbyt duża.", field=field_name)
 
-
-def _validate_date(d, field="tx_date"):
-    if not isinstance(d, date):
-        raise BusinessRuleViolation("Nieprawidłowa data.", field)
-
-
-def _validate_account(account, household_id, field="account"):
+def _validate_account(account: Account, household_id: int, field_name="account"):
     if account.household_id != household_id:
-        raise BusinessRuleViolation("Konto nie należy do tego gospodarstwa.", field)
+        raise ServiceError("Konto nie należy do tego gospodarstwa.", field=field_name)
     if not account.is_active:
-        raise BusinessRuleViolation("Konto jest nieaktywne.", field)
+        raise ServiceError("Konto jest nieaktywne.", field=field_name)
 
-
-def _validate_category(category, household_id, tx_type, field="category"):
+def _validate_category(category: Category, household_id: int, tx_type: str, field_name="category"):
     if category.household_id != household_id:
-        raise BusinessRuleViolation("Kategoria nie należy do tego gospodarstwa.", field)
+        raise ServiceError("Kategoria nie należy do tego gospodarstwa.", field=field_name)
     if not category.is_active:
-        raise BusinessRuleViolation("Kategoria jest nieaktywna.", field)
+        raise ServiceError("Kategoria jest nieaktywna.", field=field_name)
     if category.category_type != tx_type:
-        raise BusinessRuleViolation("Typ kategorii nie zgadza się z typem transakcji.", field)
+        raise ServiceError(
+            "Typ kategorii musi być zgodny z typem transakcji "
+            f"(kategoria: {category.category_type}, transakcja: {tx_type}).",
+            field=field_name,
+        )
 
+def _validate_tags(tags, household_id: int):
+    tags = list(tags or [])
+    for tag in tags:
+        if tag.household_id != household_id or not tag.is_active:
+            raise ServiceError(f"Tag „{tag.name}” nie należy do gospodarstwa lub jest nieaktywny.", field="tag_ids")
+    return tags
 
-def _validate_tags(tags, household_id):
-    for t in tags:
-        if t.household_id != household_id:
-            raise BusinessRuleViolation("Tag pochodzi z innego gospodarstwa.", "tag_ids")
+def _validate_date(value, field_name="tx_date"):
+    if not isinstance(value, date):
+        raise ServiceError("Data jest wymagana.", field=field_name)
 
+def _change_balance(account_id: int, delta: int):
+    if delta:
+        Account.objects.filter(pk=account_id).update(
+            balance_gr=F("balance_gr") + delta, updated_at=timezone.now()
+        )
 
-def _apply(tx, sign):
-    """Wpływ transakcji na salda; sign=+1 zastosuj, -1 cofnij. Atomowy UPDATE w SQL."""
-    amt = sign * tx.amount_gr
-    if tx.tx_type == "income":
-        Account.objects.filter(pk=tx.account_id).update(balance_gr=F("balance_gr") + amt)
-    elif tx.tx_type == "expense":
-        Account.objects.filter(pk=tx.account_id).update(balance_gr=F("balance_gr") - amt)
-    else:
-        Account.objects.filter(pk=tx.account_id).update(balance_gr=F("balance_gr") - amt)
-        Account.objects.filter(pk=tx.target_account_id).update(balance_gr=F("balance_gr") + amt)
+def _balance_effects(tx: Transaction) -> list[tuple[int, int]]:
+    if tx.tx_type == Transaction.Type.INCOME:
+        return [(tx.account_id, tx.amount_gr)]
+    if tx.tx_type == Transaction.Type.EXPENSE:
+        return [(tx.account_id, -tx.amount_gr)]
+    return [(tx.account_id, -tx.amount_gr), (tx.target_account_id, tx.amount_gr)]
 
+def _apply(tx: Transaction, sign: int = 1):
+    for account_id, delta in _balance_effects(tx):
+        _change_balance(account_id, sign * delta)
 
-def balances(*account_ids):
-    return [{"account_id": a.id, "name": a.name, "balance_gr": a.balance_gr}
-            for a in Account.objects.filter(pk__in=set(account_ids)).order_by("id")]
-
-
-def budget_warning(category, tx_date):
-    """Odczyt v_budget_usage; ostrzeżenie gdy status warning/exceeded."""
-    if category is None:
+def budget_warning(category: Category | None, tx_date: date) -> dict | None:
+    if category is None or category.category_type != Category.Type.EXPENSE:
         return None
-    row = BudgetUsageView.objects.filter(category_id=category.id, month=dates.month_start(tx_date)).first()
-    if not row or row.status == "ok":
+    usage = BudgetUsage.objects.filter(category_id=category.id, month=dates.first_of_month(tx_date)).first()
+    if usage is None or usage.status == "ok":
         return None
-    name = category.name
-    msg = (f"Przekroczono limit kategorii „{name}”" if row.status == "exceeded"
-           else f"Wykorzystano {round(row.usage_pct)}% limitu kategorii „{name}”")
-    return {"status": row.status, "message": msg, "limit_gr": row.limit_gr, "spent_gr": row.spent_gr,
-            "remaining_gr": row.remaining_gr, "usage_pct": row.usage_pct, "category_id": category.id,
-            "month": row.month.isoformat() if hasattr(row.month, "isoformat") else row.month}
+    message = (
+        f"Przekroczono limit kategorii „{usage.category_name}”"
+        if usage.status == "exceeded"
+        else f"Wykorzystano {usage.usage_pct:.0f}% limitu kategorii „{usage.category_name}”"
+    )
+    return {
+        "status": usage.status,
+        "message": message,
+        "category_id": usage.category_id,
+        "category_name": usage.category_name,
+        "month": usage.month.isoformat(),
+        "limit_gr": usage.limit_gr,
+        "spent_gr": usage.spent_gr,
+        "remaining_gr": usage.remaining_gr,
+        "usage_pct": usage.usage_pct,
+        "warning_pct": usage.warning_pct,
+    }
 
-
-def _create_tx(*, user, account, category, tx_type, amount_gr, tx_date, description="", tags=(),
-               recurring_rule=None, target_account=None):
-    tx = Transaction.objects.create(account=account, target_account=target_account, category=category,
-                                    created_by=user, tx_type=tx_type, amount_gr=amount_gr, tx_date=tx_date,
-                                    description=description or "", recurring_rule=recurring_rule)
-    _apply(tx, +1)
-    for t in tags:
-        TransactionTag.objects.create(transaction=tx, tag=t)
-    return tx
-
-
-# ---------- T1 ----------
 @transaction.atomic
-def add_transaction(*, user, account, category, tx_type, amount_gr, tx_date, description="", tags=()):
+def register_user(*, username: str, email: str, password: str, first_name="", last_name="", display_name=""):
+    if User.objects.filter(username__iexact=username).exists():
+        raise ServiceError("Login jest już zajęty.", field="username")
+    if User.objects.filter(email__iexact=email).exists():
+        raise ServiceError("Adres e-mail jest już zarejestrowany.", field="email")
+    user = User(username=username, email=email.lower(), first_name=first_name, last_name=last_name)
+    validate_password(password, user)
+    user.set_password(password)
+    user.save()
+    profile = user.profile
+    profile.display_name = display_name or f"{first_name} {last_name}".strip() or username
+    profile.save()
+    return user
+
+@transaction.atomic
+def create_household(*, user: User, name: str, currency_code: str = "PLN", with_default_categories=True):
+    household = Household.objects.create(name=name, currency_code=currency_code.upper())
+    HouseholdMember.objects.create(
+        household=household,
+        user=user,
+        role=HouseholdMember.Role.ADMIN,
+        status=HouseholdMember.Status.ACTIVE,
+        joined_at=timezone.now(),
+    )
+    if with_default_categories:
+        Category.objects.bulk_create(
+            [Category(household=household, name=n, category_type=t) for n, t in DEFAULT_CATEGORIES]
+        )
+    profile = UserProfile.objects.filter(user=user).first()
+    if profile and profile.default_household_id is None:
+        profile.default_household = household
+        profile.save(update_fields=["default_household", "updated_at"])
+    return household
+
+@transaction.atomic
+def invite_member(*, admin: User, household_id: int, identifier: str) -> HouseholdMember:
+    assert_admin(admin, household_id)
+    identifier = (identifier or "").strip()
+    invitee = (
+        User.objects.filter(Q(username__iexact=identifier) | Q(email__iexact=identifier), is_active=True).first()
+    )
+    if invitee is None:
+        raise ServiceNotFound("Użytkownik o podanym loginie lub adresie e-mail nie istnieje.", field="identifier")
+
+    membership = HouseholdMember.objects.filter(household_id=household_id, user=invitee).first()
+    if membership and membership.is_active:
+        if membership.status == HouseholdMember.Status.ACTIVE:
+            raise ServiceConflict("Użytkownik jest już członkiem gospodarstwa.", field="identifier")
+        raise ServiceConflict("Użytkownik ma już oczekujące zaproszenie.", field="identifier")
+
+    if membership:
+        membership.role = HouseholdMember.Role.MEMBER
+        membership.status = HouseholdMember.Status.INVITED
+        membership.invited_by = admin
+        membership.joined_at = None
+        membership.is_active = True
+        membership.save()
+        return membership
+    return HouseholdMember.objects.create(
+        household_id=household_id,
+        user=invitee,
+        role=HouseholdMember.Role.MEMBER,
+        status=HouseholdMember.Status.INVITED,
+        invited_by=admin,
+    )
+def _get_invitation(user: User, membership_id: int) -> HouseholdMember:
+    membership = HouseholdMember.objects.filter(
+        pk=membership_id, user=user, status=HouseholdMember.Status.INVITED, is_active=True
+    ).first()
+    if membership is None:
+        raise ServiceNotFound("Zaproszenie nie istnieje lub zostało już rozpatrzone.")
+    return membership
+
+@transaction.atomic
+def accept_invitation(*, user: User, membership_id: int) -> HouseholdMember:
+    membership = _get_invitation(user, membership_id)
+    membership.status = HouseholdMember.Status.ACTIVE
+    membership.joined_at = timezone.now()
+    membership.save(update_fields=["status", "joined_at", "updated_at"])
+    profile = UserProfile.objects.filter(user=user).first()
+    if profile and profile.default_household_id is None:
+        profile.default_household_id = membership.household_id
+        profile.save(update_fields=["default_household", "updated_at"])
+    return membership
+
+@transaction.atomic
+def decline_invitation(*, user: User, membership_id: int) -> HouseholdMember:
+    membership = _get_invitation(user, membership_id)
+    membership.is_active = False
+    membership.save(update_fields=["is_active", "updated_at"])
+    return membership
+
+def _active_admin_count(household_id: int) -> int:
+    return HouseholdMember.objects.filter(
+        household_id=household_id,
+        role=HouseholdMember.Role.ADMIN,
+        status=HouseholdMember.Status.ACTIVE,
+        is_active=True,
+    ).count()
+
+@transaction.atomic
+def remove_member(*, actor: User, household_id: int, membership_id: int) -> HouseholdMember:
+    actor_membership = assert_member(actor, household_id)
+    membership = HouseholdMember.objects.filter(pk=membership_id, household_id=household_id, is_active=True).first()
+    if membership is None:
+        raise ServiceNotFound("Członek gospodarstwa nie istnieje.")
+    leaving_self = membership.user_id == actor.id
+    if not leaving_self and actor_membership.role != HouseholdMember.Role.ADMIN:
+        raise ServicePermissionError("Tylko administrator może usuwać członków gospodarstwa.")
+    if (
+        membership.role == HouseholdMember.Role.ADMIN
+        and membership.status == HouseholdMember.Status.ACTIVE
+        and _active_admin_count(household_id) <= 1
+    ):
+        raise ServiceConflict("Nie można usunąć ostatniego administratora gospodarstwa.")
+    membership.is_active = False
+    membership.save(update_fields=["is_active", "updated_at"])
+    UserProfile.objects.filter(user_id=membership.user_id, default_household_id=household_id).update(
+        default_household=None, updated_at=timezone.now()
+    )
+    return membership
+
+@transaction.atomic
+def change_member_role(*, admin: User, household_id: int, membership_id: int, role: str) -> HouseholdMember:
+    assert_admin(admin, household_id)
+    if role not in HouseholdMember.Role.values:
+        raise ServiceError("Nieprawidłowa rola.", field="role")
+    membership = HouseholdMember.objects.filter(
+        pk=membership_id, household_id=household_id, is_active=True, status=HouseholdMember.Status.ACTIVE
+    ).first()
+    if membership is None:
+        raise ServiceNotFound("Aktywny członek gospodarstwa nie istnieje.")
+    if membership.role == HouseholdMember.Role.ADMIN and role != HouseholdMember.Role.ADMIN:
+        if _active_admin_count(household_id) <= 1:
+            raise ServiceConflict("Gospodarstwo musi mieć co najmniej jednego administratora.")
+    membership.role = role
+    membership.save(update_fields=["role", "updated_at"])
+    return membership
+
+@transaction.atomic
+def create_account(*, user: User, household_id: int, name: str, account_type: str, initial_balance_gr: int = 0):
+    assert_member(user, household_id)
+    return Account.objects.create(
+        household_id=household_id,
+        name=name,
+        account_type=account_type,
+        initial_balance_gr=initial_balance_gr,
+        balance_gr=initial_balance_gr,
+    )
+
+@transaction.atomic
+def update_account(*, user: User, account: Account, **changes) -> Account:
     assert_member(user, account.household_id)
-    if tx_type not in ("income", "expense"):
-        raise BusinessRuleViolation("Typ musi być 'income' lub 'expense' (przelewy: osobny endpoint).", "tx_type")
+    account = Account.objects.get(pk=account.pk)
+    if "initial_balance_gr" in changes:
+        delta = changes["initial_balance_gr"] - account.initial_balance_gr
+        _change_balance(account.pk, delta)
+        account.refresh_from_db(fields=["balance_gr"])
+    for name in ("name", "account_type", "initial_balance_gr", "is_active"):
+        if name in changes:
+            setattr(account, name, changes[name])
+    account.save()
+    return account
+
+@transaction.atomic
+def add_transaction(
+    *, user: User, account: Account, category: Category, tx_type: str, amount_gr: int, tx_date: date,
+    description: str = "", tags=(), recurring_rule: RecurringRule | None = None,
+):
+    if tx_type not in (Transaction.Type.INCOME, Transaction.Type.EXPENSE):
+        raise ServiceError("Typ transakcji musi być „income” lub „expense”. Do przelewu użyj T4.", field="tx_type")
+    if recurring_rule is None:
+        assert_member(user, account.household_id)
     _validate_account(account, account.household_id)
     _validate_category(category, account.household_id, tx_type)
-    _validate_amount(amount_gr); _validate_date(tx_date); _validate_tags(tags, account.household_id)
-    tx = _create_tx(user=user, account=account, category=category, tx_type=tx_type, amount_gr=amount_gr,
-                    tx_date=tx_date, description=description, tags=tags)
-    warning = budget_warning(category, tx_date) if tx_type == "expense" else None
-    return tx, warning, balances(account.id)
+    _validate_amount(amount_gr)
+    _validate_date(tx_date)
+    tags = _validate_tags(tags, account.household_id)
+    tx = Transaction.objects.create(
+        account=account,
+        category=category,
+        created_by=user,
+        recurring_rule=recurring_rule,
+        tx_type=tx_type,
+        amount_gr=amount_gr,
+        tx_date=tx_date,
+        description=description,
+    )
+    _apply(tx, +1)
+    if tags:
+        tx.tags.set(tags)
+    return tx, budget_warning(category, tx_date)
 
-
-# ---------- T2 ----------
 @transaction.atomic
-def update_transaction(*, user, tx, **changes):
-    assert_member(user, tx.account.household_id)
+def transfer_between_accounts(
+    *, user: User, source: Account, target: Account, amount_gr: int, tx_date: date, description: str = "", tags=()
+):
+    assert_member(user, source.household_id)
+    _validate_account(source, source.household_id, "account")
+    _validate_account(target, source.household_id, "target_account")
+    if source.pk == target.pk:
+        raise ServiceError("Konto źródłowe i docelowe muszą być różne.", field="target_account")
+    _validate_amount(amount_gr)
+    _validate_date(tx_date)
+    tags = _validate_tags(tags, source.household_id)
+    tx = Transaction.objects.create(
+        account=source,
+        target_account=target,
+        category=None,
+        created_by=user,
+        tx_type=Transaction.Type.TRANSFER,
+        amount_gr=amount_gr,
+        tx_date=tx_date,
+        description=description,
+    )
+    _apply(tx, +1)
+    if tags:
+        tx.tags.set(tags)
+    return tx
+
+@transaction.atomic
+def update_transaction(
+    *, user: User, tx: Transaction, account=_UNSET, target_account=_UNSET, category=_UNSET,
+    amount_gr=_UNSET, tx_date=_UNSET, description=_UNSET, tags=_UNSET, tx_type=_UNSET,):
+    tx = Transaction.objects.select_related("account").get(pk=tx.pk)
+    household_id = tx.account.household_id
+    assert_member(user, household_id)
     if not tx.is_active:
-        raise Conflict("Nie można edytować usuniętej transakcji.")
-    if "tx_type" in changes and changes["tx_type"] != tx.tx_type:
-        raise BusinessRuleViolation("Typu istniejącej transakcji nie można zmienić.", "tx_type")
-    hid = tx.account.household_id
-    old_accounts = [tx.account_id] + ([tx.target_account_id] if tx.target_account_id else [])
-    new_account = changes.get("account", tx.account)
-    new_cat = changes.get("category", tx.category)
-    new_target = changes.get("target_account", tx.target_account)
-    new_amount = changes.get("amount_gr", tx.amount_gr)
-    new_date = changes.get("tx_date", tx.tx_date)
-    _validate_account(new_account, hid)
-    if tx.tx_type == "transfer":
-        if "category" in changes and changes["category"] is not None:
-            raise BusinessRuleViolation("Przelew nie ma kategorii.", "category")
-        _validate_account(new_target, hid, "target_account")
-        if new_target.id == new_account.id:
-            raise BusinessRuleViolation("Konto źródłowe i docelowe muszą być różne.", "target_account")
+        raise ServiceConflict("Nie można edytować usuniętej transakcji.")
+    if tx_type is not _UNSET and tx_type != tx.tx_type:
+        raise ServiceError("Zmiana typu transakcji nie jest dozwolona.", field="tx_type")
+    _apply(tx, -1)
+    if account is not _UNSET:
+        _validate_account(account, household_id, "account")
+        tx.account = account
+    if amount_gr is not _UNSET:
+        _validate_amount(amount_gr)
+        tx.amount_gr = amount_gr
+    if tx_date is not _UNSET:
+        _validate_date(tx_date)
+        tx.tx_date = tx_date
+    if description is not _UNSET:
+        tx.description = description
+    if tx.tx_type == Transaction.Type.TRANSFER:
+        if category is not _UNSET and category is not None:
+            raise ServiceError("Przelew nie może mieć kategorii.", field="category")
+        if target_account is not _UNSET:
+            _validate_account(target_account, household_id, "target_account")
+            tx.target_account = target_account
+        if tx.account_id == tx.target_account_id:
+            raise ServiceError("Konto źródłowe i docelowe muszą być różne.", field="target_account")
     else:
-        _validate_category(new_cat, hid, tx.tx_type)
-    _validate_amount(new_amount); _validate_date(new_date)
-    tags = changes.get("tags")
-    if tags is not None:
-        _validate_tags(tags, hid)
-    _apply(tx, -1)  # cofnij wpływ starej wersji
-    tx.refresh_from_db()
-    tx.account, tx.category, tx.target_account = new_account, new_cat, new_target
-    tx.amount_gr, tx.tx_date = new_amount, new_date
-    if "description" in changes:
-        tx.description = changes["description"] or ""
+        if target_account is not _UNSET and target_account is not None:
+            raise ServiceError("Konto docelowe dotyczy tylko przelewu.", field="target_account")
+        if category is not _UNSET:
+            if category is None:
+                raise ServiceError("Kategoria jest wymagana.", field="category")
+            tx.category = category
+        _validate_category(tx.category, household_id, tx.tx_type)
     tx.save()
     _apply(tx, +1)
-    if tags is not None:
-        TransactionTag.objects.filter(transaction=tx).delete()
-        for t in tags:
-            TransactionTag.objects.create(transaction=tx, tag=t)
-    warning = budget_warning(tx.category, tx.tx_date) if tx.tx_type == "expense" else None
-    return tx, warning, balances(*old_accounts, tx.account_id, *( [tx.target_account_id] if tx.target_account_id else []))
+    if tags is not _UNSET:
+        tx.tags.set(_validate_tags(tags, household_id))
+    return tx, budget_warning(tx.category, tx.tx_date)
 
-
-# ---------- T3 ----------
 @transaction.atomic
-def delete_transaction(*, user, tx):
+def delete_transaction(*, user: User, tx: Transaction) -> Transaction:
+    tx = Transaction.objects.select_related("account").get(pk=tx.pk)
     assert_member(user, tx.account.household_id)
-    changed = Transaction.objects.filter(pk=tx.pk, is_active=True).update(is_active=False)
-    if changed:  # powtórne wywołanie nie zmienia salda
+    changed = Transaction.objects.filter(pk=tx.pk, is_active=True).update(is_active=False, updated_at=timezone.now())
+    if changed:
         _apply(tx, -1)
-    return balances(tx.account_id, *([tx.target_account_id] if tx.target_account_id else []))
-
+    tx.refresh_from_db()
+    return tx
 
 @transaction.atomic
-def restore_transaction(*, user, tx):
-    assert_member(user, tx.account.household_id)
-    for acc in filter(None, [tx.account, tx.target_account]):
-        if not acc.is_active:
-            raise BusinessRuleViolation("Nie można przywrócić transakcji z nieaktywnym kontem.", "account")
-    if Transaction.objects.filter(pk=tx.pk, is_active=False).update(is_active=True):
+def restore_transaction(*, user: User, tx: Transaction) -> Transaction:
+    tx = Transaction.objects.select_related("account", "target_account", "category").get(pk=tx.pk)
+    household_id = tx.account.household_id
+    assert_member(user, household_id)
+    _validate_account(tx.account, household_id, "account")
+    if tx.target_account_id:
+        _validate_account(tx.target_account, household_id, "target_account")
+    changed = Transaction.objects.filter(pk=tx.pk, is_active=False).update(is_active=True, updated_at=timezone.now())
+    if changed:
         _apply(tx, +1)
-    return balances(tx.account_id, *([tx.target_account_id] if tx.target_account_id else []))
-
-
-# ---------- T4 ----------
-@transaction.atomic
-def transfer_between_accounts(*, user, source, target, amount_gr, tx_date, description="", tags=()):
-    hid = source.household_id
-    assert_member(user, hid)
-    if source.id == target.id:
-        raise BusinessRuleViolation("Konto źródłowe i docelowe muszą być różne.", "target_account")
-    _validate_account(source, hid, "account"); _validate_account(target, hid, "target_account")
-    _validate_amount(amount_gr); _validate_date(tx_date); _validate_tags(tags, hid)
-    tx = _create_tx(user=user, account=source, target_account=target, category=None, tx_type="transfer",
-                    amount_gr=amount_gr, tx_date=tx_date, description=description, tags=tags)
-    return tx, balances(source.id, target.id)
-
-
-# ---------- T5: gospodarstwa i członkowie ----------
-@transaction.atomic
-def create_household(*, user, name):
-    h = Household.objects.create(name=name, created_by=user)
-    HouseholdMember.objects.create(household=h, user=user, role="admin", status="active",
-                                   joined_at=timezone.now())
-    return h
-
-
-def _active_admins(household_id):
-    return HouseholdMember.objects.filter(household_id=household_id, role="admin", status="active", is_active=True)
-
+    tx.refresh_from_db()
+    return tx
 
 @transaction.atomic
-def invite_member(*, user, household_id, identifier, role="member"):
-    get_membership(user, household_id, admin=True)
-    invitee = (AppUser.objects.filter(username__iexact=identifier).first()
-               or AppUser.objects.filter(email__iexact=identifier).first())
-    if not invitee or not invitee.is_active:
-        raise NotFound("Nie znaleziono użytkownika.")
-    existing = HouseholdMember.objects.filter(household_id=household_id, user=invitee).first()
-    if existing and existing.is_active:
-        raise Conflict("Użytkownik jest już członkiem gospodarstwa." if existing.status == "active"
-                       else "Użytkownik ma już oczekujące zaproszenie.")
-    if existing:  # ponowne zaproszenie przez reaktywację wiersza (UNIQUE)
-        existing.is_active, existing.status, existing.role = True, "invited", role
-        existing.joined_at, existing.invited_by = None, user
-        existing.save()
-        return existing
-    return HouseholdMember.objects.create(household_id=household_id, user=invitee, role=role,
-                                          status="invited", invited_by=user)
-
-
-@transaction.atomic
-def accept_invitation(*, user, member):
-    if member.user_id != user.id:
-        raise NotFound("Nie znaleziono zaproszenia.")
-    if member.status != "invited" or not member.is_active:
-        raise Conflict("To zaproszenie nie jest już aktualne.")
-    member.status, member.joined_at = "active", timezone.now()
-    member.save()
-    return member
-
-
-@transaction.atomic
-def decline_invitation(*, user, member):
-    if member.user_id != user.id:
-        raise NotFound("Nie znaleziono zaproszenia.")
-    if member.status != "invited" or not member.is_active:
-        raise Conflict("To zaproszenie nie jest już aktualne.")
-    member.is_active = False
-    member.save()
-    return member
-
-
-def _guard_last_admin(member):
-    if member.role == "admin" and member.status == "active" and _active_admins(member.household_id).count() <= 1:
-        raise Conflict("Nie można usunąć ani zdegradować ostatniego administratora.")
-
-
-@transaction.atomic
-def remove_member(*, user, household_id, member):
-    if member.household_id != household_id or not member.is_active:
-        raise NotFound("Nie znaleziono członka.")
-    if member.user_id != user.id:  # opuszczenie gospodarstwa nie wymaga roli admina
-        get_membership(user, household_id, admin=True)
-    else:
-        get_membership(user, household_id)
-    _guard_last_admin(member)
-    member.is_active = False
-    member.save()
-    return member
-
-
-@transaction.atomic
-def change_member_role(*, user, household_id, member, role):
-    get_membership(user, household_id, admin=True)
-    if member.household_id != household_id or not member.is_active or member.status != "active":
-        raise NotFound("Nie znaleziono członka.")
-    if role != "admin":
-        _guard_last_admin(member)
-    member.role = role
-    member.save()
-    return member
-
-
-# ---------- T6 ----------
-@transaction.atomic
-def set_monthly_limit(*, user, category, month, limit_gr, warning_pct=80):
+def set_monthly_limit(*, user: User, category: Category, month: date, limit_gr: int, warning_pct: int = 80):
     assert_member(user, category.household_id)
-    if category.category_type != "expense":
-        raise BusinessRuleViolation("Limit można ustawić tylko dla kategorii wydatków.", "category")
+    if category.category_type != Category.Type.EXPENSE:
+        raise ServiceError("Limit można ustawić tylko dla kategorii wydatków.", field="category")
     if not category.is_active:
-        raise BusinessRuleViolation("Kategoria jest nieaktywna.", "category")
+        raise ServiceError("Kategoria jest nieaktywna.", field="category")
     _validate_amount(limit_gr, "limit_gr")
-    if not 1 <= warning_pct <= 100:
-        raise BusinessRuleViolation("Próg ostrzeżenia musi mieścić się w zakresie 1–100.", "warning_pct")
-    month = dates.month_start(month)
-    obj, created = MonthlyLimit.objects.update_or_create(
-        category=category, month=month,
-        defaults={"limit_gr": limit_gr, "warning_pct": warning_pct, "is_active": True})
-    return obj, created
+    if not isinstance(warning_pct, int) or not 1 <= warning_pct <= 100:
+        raise ServiceError("Próg ostrzeżenia musi mieścić się w zakresie 1–100%.", field="warning_pct")
+    month = dates.first_of_month(month)
+    limit, created = MonthlyLimit.objects.update_or_create(
+        category=category,
+        month=month,
+        defaults={"limit_gr": limit_gr, "warning_pct": warning_pct, "is_active": True},
+    )
+    return limit, created
 
+@transaction.atomic
+def deactivate_monthly_limit(*, user: User, limit: MonthlyLimit) -> MonthlyLimit:
+    assert_member(user, limit.category.household_id)
+    limit.is_active = False
+    limit.save(update_fields=["is_active", "updated_at"])
+    return limit
+    
+def _validate_rule_schedule(frequency, day_of_month, start_date, end_date):
+    if frequency not in RecurringRule.Frequency.values:
+        raise ServiceError("Nieprawidłowa częstotliwość.", field="frequency")
+    if frequency != RecurringRule.Frequency.WEEKLY and day_of_month is None:
+        raise ServiceError("Dzień miesiąca jest wymagany dla reguły miesięcznej i rocznej.", field="day_of_month")
+    if day_of_month is not None and not 1 <= day_of_month <= 31:
+        raise ServiceError("Dzień miesiąca musi mieścić się w zakresie 1–31.", field="day_of_month")
+    _validate_date(start_date, "start_date")
+    if end_date is not None and end_date < start_date:
+        raise ServiceError("Data końca nie może być wcześniejsza niż data początku.", field="end_date")
 
-# ---------- T7 ----------
-def create_rule(*, user, account, category, tx_type, amount_gr, frequency, start_date, day_of_month=None,
-                end_date=None, description=""):
-    hid = account.household_id
-    assert_member(user, hid)
-    _validate_account(account, hid); _validate_category(category, hid, tx_type)
+@transaction.atomic
+def create_recurring_rule(
+    *, user: User, account: Account, category: Category, amount_gr: int, frequency: str,
+    start_date: date, day_of_month: int | None = None, end_date: date | None = None, description: str = "",
+):
+    household_id = account.household_id
+    assert_member(user, household_id)
+    _validate_account(account, household_id)
+    tx_type = category.category_type
+    _validate_category(category, household_id, tx_type)
     _validate_amount(amount_gr)
-    if frequency in ("monthly", "yearly") and not day_of_month:
-        raise BusinessRuleViolation("Reguła miesięczna i roczna wymaga dnia miesiąca.", "day_of_month")
-    if end_date and end_date < start_date:
-        raise BusinessRuleViolation("Data końca nie może być wcześniejsza niż początku.", "end_date")
-    first = dates.first_run(frequency, start_date, day_of_month)
+    if frequency == RecurringRule.Frequency.WEEKLY:
+        day_of_month = None
+    _validate_rule_schedule(frequency, day_of_month, start_date, end_date)
+    next_run = dates.occurrence_on_or_after(
+        frequency=frequency, start_date=start_date, day_of_month=day_of_month, d=start_date
+    )
+    return RecurringRule.objects.create(
+        account=account,
+        category=category,
+        created_by=user,
+        tx_type=tx_type,
+        amount_gr=amount_gr,
+        description=description,
+        frequency=frequency,
+        day_of_month=day_of_month,
+        start_date=start_date,
+        end_date=end_date,
+        next_run_date=next_run,
+    )
+
+@transaction.atomic
+def update_recurring_rule(*, user: User, rule: RecurringRule, **changes) -> RecurringRule:
+    rule = RecurringRule.objects.select_related("account", "category").get(pk=rule.pk)
+    household_id = rule.account.household_id
+    assert_member(user, household_id)
+    if not rule.is_active:
+        raise ServiceConflict("Reguła jest nieaktywna.")
+    if "account" in changes:
+        _validate_account(changes["account"], household_id)
+        rule.account = changes["account"]
+    if "category" in changes:
+        _validate_category(changes["category"], household_id, changes["category"].category_type)
+        rule.category = changes["category"]
+        rule.tx_type = rule.category.category_type
+    if "amount_gr" in changes:
+        _validate_amount(changes["amount_gr"])
+        rule.amount_gr = changes["amount_gr"]
+    if "description" in changes:
+        rule.description = changes["description"]
+    schedule_fields = {"frequency", "day_of_month", "start_date", "end_date"}
+    if schedule_fields & changes.keys():
+        for name in schedule_fields & changes.keys():
+            setattr(rule, name, changes[name])
+        if rule.frequency == RecurringRule.Frequency.WEEKLY:
+            rule.day_of_month = None
+        _validate_rule_schedule(rule.frequency, rule.day_of_month, rule.start_date, rule.end_date)
+        last = rule.transactions.order_by("-tx_date").values_list("tx_date", flat=True).first()
+        from_date = rule.start_date if last is None else max(rule.start_date, last + timedelta(days=1))
+        rule.next_run_date = dates.occurrence_on_or_after(
+            frequency=rule.frequency, start_date=rule.start_date, day_of_month=rule.day_of_month, d=from_date
+        )
+    rule.save()
+    return rule
+
+@transaction.atomic
+def set_rule_status(*, user: User, rule: RecurringRule, status: str) -> RecurringRule:
+    """Wstrzymanie / wznowienie reguły. Po wznowieniu zaległe terminy są nadrabiane przez T7."""
+    assert_member(user, rule.account.household_id)
+    if not rule.is_active:
+        raise ServiceConflict("Reguła jest nieaktywna.")
+    if status not in RecurringRule.Status.values:
+        raise ServiceError("Nieprawidłowy status reguły.", field="status")
+    rule.status = status
+    rule.save(update_fields=["status", "updated_at"])
+    return rule
+
+@transaction.atomic
+def deactivate_rule(*, user: User, rule: RecurringRule) -> RecurringRule:
+    assert_member(user, rule.account.household_id)
+    rule.is_active = False
+    rule.save(update_fields=["is_active", "updated_at"])
+    return rule
+
+@dataclass
+class GenerationResult:
+    rules_processed: int = 0
+    created: int = 0
+    skipped: int = 0
+    rules_finished: int = 0
+    errors: list = field(default_factory=list)
+    def as_dict(self):
+        return {
+            "rules_processed": self.rules_processed,
+            "created": self.created,
+            "skipped": self.skipped,
+            "rules_finished": self.rules_finished,
+            "errors": self.errors,
+        }
+
+MAX_OCCURRENCES_PER_RUN = 1000
+def _process_rule(rule_id: int, today: date, result: GenerationResult):
     with transaction.atomic():
-        return RecurringRule.objects.create(
-            account=account, category=category, created_by=user, tx_type=tx_type, amount_gr=amount_gr,
-            description=description, frequency=frequency, day_of_month=day_of_month, start_date=start_date,
-            end_date=end_date, next_run_date=first,
-            status="ended" if end_date and first > end_date else "active")
+        rule = RecurringRule.objects.select_related("account", "category", "created_by").get(pk=rule_id)
+        household_id = rule.account.household_id
+        iterations = 0
+        while rule.next_run_date <= today and (rule.end_date is None or rule.next_run_date <= rule.end_date):
+            iterations += 1
+            if iterations > MAX_OCCURRENCES_PER_RUN:
+                raise ServiceError("Przekroczono limit generowanych wystąpień w jednym przebiegu.")
+            run_date = rule.next_run_date
+            if Transaction.objects.filter(recurring_rule=rule, tx_date=run_date).exists():
+                result.skipped += 1
+            else:
+                _validate_account(rule.account, household_id)
+                _validate_category(rule.category, household_id, rule.tx_type)
+                tx = Transaction.objects.create(
+                    account=rule.account,
+                    category=rule.category,
+                    created_by=rule.created_by,
+                    recurring_rule=rule,
+                    tx_type=rule.tx_type,
+                    amount_gr=rule.amount_gr,
+                    tx_date=run_date,
+                    description=rule.description,
+                )
+                _apply(tx, +1)
+                result.created += 1
+            rule.next_run_date = dates.next_occurrence(
+                frequency=rule.frequency, start_date=rule.start_date, day_of_month=rule.day_of_month, after=run_date
+            )
+        if rule.end_date is not None and rule.next_run_date > rule.end_date:
+            rule.is_active = False
+            result.rules_finished += 1
+        rule.save(update_fields=["next_run_date", "is_active", "updated_at"])
 
-
-def _process_rule(rule, today):
-    created = 0
-    with transaction.atomic():
-        rule = RecurringRule.objects.select_related("account", "category").get(pk=rule.pk)
-        if rule.status != "active" or not rule.is_active:
-            return 0
-        run = rule.next_run_date
-        while run <= today and (rule.end_date is None or run <= rule.end_date):
-            _validate_account(rule.account, rule.account.household_id)
-            _validate_category(rule.category, rule.account.household_id, rule.tx_type)
-            if not Transaction.objects.filter(recurring_rule=rule, tx_date=run).exists():
-                _create_tx(user=rule.created_by, account=rule.account, category=rule.category,
-                           tx_type=rule.tx_type, amount_gr=rule.amount_gr, tx_date=run,
-                           description=rule.description, recurring_rule=rule)
-                created += 1
-            run = dates.next_run(rule.frequency, run, rule.day_of_month, rule.start_date)
-        rule.next_run_date = run
-        if rule.end_date and run > rule.end_date:
-            rule.status = "ended"
-        rule.save()
-    return created
-
-
-def generate_recurring_transactions(*, today=None, household_id=None):
-    """Dla każdej reguły osobna transakcja bazy; błąd jednej reguły nie blokuje pozostałych."""
+def generate_recurring_transactions(*, today: date | None = None, household_id: int | None = None) -> GenerationResult:
     today = today or timezone.localdate()
-    rules = RecurringRule.objects.filter(status="active", is_active=True, next_run_date__lte=today)
-    if household_id:
-        rules = rules.filter(account__household_id=household_id)
-    result = {"created": 0, "rules_processed": 0, "errors": []}
-    for rule in rules.order_by("id"):
+    due = RecurringRule.objects.filter(
+        is_active=True, status=RecurringRule.Status.ACTIVE, next_run_date__lte=today
+    )
+    if household_id is not None:
+        due = due.filter(account__household_id=household_id)
+    result = GenerationResult()
+    for rule_id in due.order_by("next_run_date", "id").values_list("id", flat=True):
+        result.rules_processed += 1
         try:
-            result["created"] += _process_rule(rule, today)
-            result["rules_processed"] += 1
-        except (BusinessRuleViolation, IntegrityError) as exc:
-            log.error("Reguła %s pominięta: %s", rule.pk, exc)
-            result["errors"].append({"rule_id": rule.pk, "error": str(exc)})
+            _process_rule(rule_id, today, result)
+        except (ServiceError, IntegrityError) as exc:
+            message = exc.message if isinstance(exc, ServiceError) else translate_integrity_error(exc)
+            logger.error("Reguła cykliczna %s: %s", rule_id, message)
+            result.errors.append({"rule_id": rule_id, "message": message})
     return result
 
+def _goal_saved_gr(goal_id: int) -> int:
+    return (
+        GoalContribution.objects.filter(goal_id=goal_id, is_active=True).aggregate(s=Sum("amount_gr"))["s"] or 0
+    )
 
-# ---------- T8 ----------
-def _goal_saved(goal):
-    return GoalContribution.objects.filter(goal=goal, is_active=True).aggregate(s=Sum("amount_gr"))["s"] or 0
+def _refresh_goal_status(goal: SavingsGoal) -> SavingsGoal:
 
-
-def _recalc_goal(goal):
-    saved = _goal_saved(goal)
-    if goal.status == "in_progress" and saved >= goal.target_gr:
-        goal.status, goal.achieved_at = "achieved", timezone.now()
-    elif goal.status == "achieved" and saved < goal.target_gr:
-        goal.status, goal.achieved_at = "in_progress", None
-    goal.save()
-    return saved
-
-
-@transaction.atomic
-def add_goal_contribution(*, user, goal, amount_gr, contributed_on):
-    assert_member(user, goal.household_id)
-    goal = SavingsGoal.objects.get(pk=goal.pk)
-    if not goal.is_active or goal.status != "in_progress":
-        raise Conflict("Wpłaty są możliwe tylko na cel w toku (nie zrealizowany ani anulowany).")
-    _validate_amount(amount_gr); _validate_date(contributed_on, "contributed_on")
-    c = GoalContribution.objects.create(goal=goal, user=user, amount_gr=amount_gr, contributed_on=contributed_on)
-    saved = _recalc_goal(goal)
-    return c, goal, saved
-
-
-@transaction.atomic
-def delete_goal_contribution(*, user, contribution):
-    goal = contribution.goal
-    assert_member(user, goal.household_id)
-    if goal.status == "cancelled":
-        raise Conflict("Cel został anulowany.")
-    contribution.is_active = False
-    contribution.save()
-    return goal, _recalc_goal(goal)
-
-
-@transaction.atomic
-def cancel_goal(*, user, goal):
-    assert_member(user, goal.household_id)
-    if goal.status == "achieved":
-        raise Conflict("Nie można anulować zrealizowanego celu.")
-    goal.status, goal.achieved_at = "cancelled", None
-    goal.save()
+    if goal.status == SavingsGoal.Status.CANCELLED:
+        return goal
+    saved = _goal_saved_gr(goal.pk)
+    if saved >= goal.target_gr and goal.status != SavingsGoal.Status.ACHIEVED:
+        goal.status = SavingsGoal.Status.ACHIEVED
+        goal.achieved_at = timezone.now()
+        goal.save(update_fields=["status", "achieved_at", "updated_at"])
+    elif saved < goal.target_gr and goal.status == SavingsGoal.Status.ACHIEVED:
+        goal.status = SavingsGoal.Status.IN_PROGRESS
+        goal.achieved_at = None
+        goal.save(update_fields=["status", "achieved_at", "updated_at"])
     return goal
 
+@transaction.atomic
+def create_goal(*, user: User, household_id: int, name: str, target_gr: int, deadline: date) -> SavingsGoal:
+    assert_member(user, household_id)
+    _validate_amount(target_gr, "target_gr")
+    _validate_date(deadline, "deadline")
+    return SavingsGoal.objects.create(household_id=household_id, name=name, target_gr=target_gr, deadline=deadline)
 
-def balance_check(household_id):
-    from .models import AccountBalanceCheckView
-    return list(AccountBalanceCheckView.objects.filter(household_id=household_id).values())
+@transaction.atomic
+def update_goal(*, user: User, goal: SavingsGoal, **changes) -> SavingsGoal:
+    goal = SavingsGoal.objects.get(pk=goal.pk)
+    assert_member(user, goal.household_id)
+    if goal.status == SavingsGoal.Status.CANCELLED:
+        raise ServiceConflict("Nie można edytować anulowanego celu.")
+    if "target_gr" in changes:
+        _validate_amount(changes["target_gr"], "target_gr")
+    for name in ("name", "target_gr", "deadline"):
+        if name in changes:
+            setattr(goal, name, changes[name])
+    goal.save()
+    return _refresh_goal_status(goal)
+
+@transaction.atomic
+def cancel_goal(*, user: User, goal: SavingsGoal) -> SavingsGoal:
+    goal = SavingsGoal.objects.get(pk=goal.pk)
+    assert_member(user, goal.household_id)
+    if goal.status != SavingsGoal.Status.IN_PROGRESS:
+        raise ServiceConflict("Anulować można tylko cel w toku.")
+    goal.status = SavingsGoal.Status.CANCELLED
+    goal.save(update_fields=["status", "updated_at"])
+    return goal
+
+@transaction.atomic
+def add_goal_contribution(
+    *, user: User, goal: SavingsGoal, amount_gr: int, contributed_on: date, note: str = ""
+) -> tuple[GoalContribution, SavingsGoal]:
+    goal = SavingsGoal.objects.get(pk=goal.pk)
+    assert_member(user, goal.household_id)
+    if not goal.is_active or goal.status != SavingsGoal.Status.IN_PROGRESS:
+        raise ServiceConflict("Wpłaty można dodawać tylko do celu w toku (nie zrealizowanego ani anulowanego).")
+    _validate_amount(amount_gr)
+    _validate_date(contributed_on, "contributed_on")
+    contribution = GoalContribution.objects.create(
+        goal=goal, user=user, amount_gr=amount_gr, contributed_on=contributed_on, note=note
+    )
+    return contribution, _refresh_goal_status(goal)
+
+@transaction.atomic
+def delete_goal_contribution(*, user: User, contribution: GoalContribution) -> SavingsGoal:
+    goal = SavingsGoal.objects.get(pk=contribution.goal_id)
+    assert_member(user, goal.household_id)
+    if goal.status == SavingsGoal.Status.CANCELLED:
+        raise ServiceConflict("Nie można zmieniać wpłat anulowanego celu.")
+    GoalContribution.objects.filter(pk=contribution.pk).update(is_active=False, updated_at=timezone.now())
+    return _refresh_goal_status(goal)

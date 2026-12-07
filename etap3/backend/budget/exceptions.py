@@ -1,96 +1,115 @@
 import logging
-import re
+
+from django.core.exceptions import PermissionDenied as DjangoPermissionDenied
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import IntegrityError
 from django.http import Http404
-from rest_framework import exceptions as drf
+from rest_framework import exceptions, status
 from rest_framework.response import Response
-from rest_framework.views import exception_handler
+from rest_framework.views import exception_handler as drf_exception_handler
 
-log = logging.getLogger(__name__)
+logger = logging.getLogger("budget")
+
 class ServiceError(Exception):
-    status_code = 400
+    status_code = status.HTTP_400_BAD_REQUEST
     code = "business_rule_violation"
-    def __init__(self, message, field=None, code=None):
+
+    def __init__(self, message, *, field=None, code=None, status_code=None):
         super().__init__(message)
-        self.message, self.field = message, field
+        self.message = message
+        self.field = field
         if code:
             self.code = code
+        if status_code:
+            self.status_code = status_code
 
-class BusinessRuleViolation(ServiceError):
-    status_code, code = 400, "business_rule_violation"
+class ServicePermissionError(ServiceError):
+    status_code = status.HTTP_403_FORBIDDEN
+    code = "permission_denied"
 
-class Conflict(ServiceError):
-    status_code, code = 409, "conflict"
+class ServiceNotFound(ServiceError):
+    status_code = status.HTTP_404_NOT_FOUND
+    code = "not_found"
 
-class Forbidden(ServiceError):
-    status_code, code = 403, "forbidden"
+class ServiceConflict(ServiceError):
+    status_code = status.HTTP_409_CONFLICT
+    code = "conflict"
 
-class NotFound(ServiceError):
-    status_code, code = 404, "not_found"
-
-DB_MESSAGES = {
-    "tx_household_mismatch": (400, "account", "Konto, konto docelowe i kategoria muszą należeć do jednego gospodarstwa."),
-    "tx_category_type_mismatch": (400, "category", "Typ kategorii nie zgadza się z typem transakcji."),
-    "tx_type_immutable": (400, "tx_type", "Typu istniejącej transakcji nie można zmienić."),
-    "tag_household_mismatch": (400, "tag_ids", "Tag pochodzi z innego gospodarstwa."),
-    "rule_inconsistent": (400, "category", "Konto i kategoria reguły muszą być z jednego gospodarstwa i mieć zgodny typ."),
-    "limit_not_expense_category": (400, "category", "Limit można ustawić tylko dla kategorii wydatków."),
-    "ck_tx_transfer_shape": (400, "target_account", "Nieprawidłowa postać transakcji (przelew wymaga innego konta docelowego i nie ma kategorii)."),
-    "ck_tx_amount": (400, "amount_gr", "Kwota musi być większa od zera."),
-    "ck_limit_first_day": (400, "month", "Miesiąc limitu musi być pierwszym dniem miesiąca."),
-    "ck_limit_warning_pct": (400, "warning_pct", "Próg ostrzeżenia musi mieścić się w zakresie 1–100."),
-    "ck_rule_day_required": (400, "day_of_month", "Reguła miesięczna i roczna wymaga dnia miesiąca."),
-    "ck_rule_end_after_start": (400, "end_date", "Data końca nie może być wcześniejsza niż początku."),
-    "uq_tx_rule_date": (409, None, "Transakcja z tej reguły na ten dzień już istnieje."),
-    "uq_limit_category_month": (409, "category", "Limit dla tej kategorii i miesiąca już istnieje."),
-    "uq_account_household_name": (400, "name", "Konto o takiej nazwie już istnieje."),
-    "uq_category_household_name": (400, "name", "Kategoria o takiej nazwie już istnieje."),
-    "uq_tag_household_name": (400, "name", "Tag o takiej nazwie już istnieje."),
-    "uq_member_household_user": (409, None, "Użytkownik jest już powiązany z tym gospodarstwem."),
-    "app_user.email": (400, "email", "Użytkownik z takim adresem e-mail już istnieje."),
-    "app_user.username": (400, "username", "Ta nazwa użytkownika jest zajęta."),
+_DB_MESSAGES = {
+    "tx_household_mismatch": "Konto, konto docelowe i kategoria muszą należeć do tego samego gospodarstwa.",
+    "tx_category_type_mismatch": "Typ kategorii musi być zgodny z typem transakcji.",
+    "tx_type_immutable": "Nie można zmienić typu istniejącej transakcji.",
+    "rule_household_mismatch": "Konto i kategoria reguły muszą należeć do tego samego gospodarstwa.",
+    "rule_category_type_mismatch": "Typ kategorii musi być zgodny z typem reguły.",
+    "limit_requires_expense_category": "Limit można ustawić tylko dla kategorii wydatków.",
+    "tag_household_mismatch": "Tag musi należeć do gospodarstwa transakcji.",
+    "uq_account_household_name": "Konto o tej nazwie już istnieje w gospodarstwie.",
+    "uq_category_household_name_type": "Kategoria o tej nazwie i typie już istnieje.",
+    "uq_tag_household_name": "Tag o tej nazwie już istnieje.",
+    "uq_limit_category_month": "Limit dla tej kategorii i miesiąca już istnieje.",
+    "uq_member_household_user": "Użytkownik jest już członkiem gospodarstwa.",
+    "uq_tx_rule_date": "Transakcja dla tej reguły i daty już istnieje.",
+    "UNIQUE constraint failed: account.household_id, account.name": "Konto o tej nazwie już istnieje w gospodarstwie.",
+    "UNIQUE constraint failed: category.household_id, category.name, category.category_type": "Kategoria o tej nazwie i typie już istnieje.",
+    "UNIQUE constraint failed: tag.household_id, tag.name": "Tag o tej nazwie już istnieje.",
+    "UNIQUE constraint failed: monthly_limit.category_id, monthly_limit.month": "Limit dla tej kategorii i miesiąca już istnieje.",
+    "UNIQUE constraint failed: fin_transaction.recurring_rule_id, fin_transaction.tx_date": "Transakcja dla tej reguły i daty już istnieje.",
+    "FOREIGN KEY constraint failed": "Rekord jest powiązany z innymi danymi i nie może zostać usunięty.",
 }
 
-def _body(code, message, fields=None):
-    return {"error": {"code": code, "message": message, "fields": fields or {}}}
+def translate_integrity_error(exc: Exception) -> str:
+    text = str(exc)
+    for key, message in _DB_MESSAGES.items():
+        if key in text:
+            return message
+    if "CHECK constraint failed" in text:
+        return f"Dane naruszają ograniczenie bazy danych ({text.split(':', 1)[-1].strip()})."
+    return "Operacja narusza spójność danych."
 
-def _flatten(detail):
+def _error(code, message, http_status, fields=None):
+    body = {"error": {"code": code, "message": message}}
+    if fields:
+        body["error"]["fields"] = fields
+    return Response(body, status=http_status)
+
+def _flatten_message(detail):
     if isinstance(detail, dict):
-        return {k: (v if isinstance(v, list) and all(isinstance(i, str) for i in v) else _flatten(v) if isinstance(v, dict) else [str(i) for i in v] if isinstance(v, list) else [str(v)]) for k, v in detail.items()}
-    return {"non_field_errors": [str(i) for i in (detail if isinstance(detail, list) else [detail])]}
-
-def _first_message(fields):
-    for msgs in fields.values():
-        if isinstance(msgs, list) and msgs:
-            return str(msgs[0])
-    return "Błąd walidacji."
+        for value in detail.values():
+            return _flatten_message(value)
+    if isinstance(detail, list) and detail:
+        return _flatten_message(detail[0])
+    return str(detail)
 
 def api_exception_handler(exc, context):
     if isinstance(exc, ServiceError):
-        fields = {exc.field: [exc.message]} if exc.field else {}
-        return Response(_body(exc.code, exc.message, fields), status=exc.status_code)
+        fields = {exc.field: [exc.message]} if exc.field else None
+        return _error(exc.code, exc.message, exc.status_code, fields)
+
     if isinstance(exc, IntegrityError):
-        text = str(exc)
-        for key, (status, field, msg) in DB_MESSAGES.items():
-            if key in text:
-                return Response(_body("integrity_error", msg, {field: [msg]} if field else {}), status=status)
-        log.exception("Nieobsłużony IntegrityError: %s", text)
-        return Response(_body("integrity_error", "Operacja narusza spójność danych."), status=409)
+        return _error("integrity_error", translate_integrity_error(exc), status.HTTP_400_BAD_REQUEST)
+
     if isinstance(exc, DjangoValidationError):
-        exc = drf.ValidationError(detail=exc.message_dict if hasattr(exc, "error_dict") else exc.messages)
+        if hasattr(exc, "message_dict"):
+            fields = {k: list(v) for k, v in exc.message_dict.items()}
+        else:
+            fields = {"non_field_errors": list(exc.messages)}
+        return _error("validation_error", _flatten_message(fields), status.HTTP_400_BAD_REQUEST, fields)
+
     if isinstance(exc, Http404):
-        return Response(_body("not_found", "Nie znaleziono zasobu."), status=404)
-    response = exception_handler(exc, context)
+        exc = exceptions.NotFound("Nie znaleziono zasobu.")
+    elif isinstance(exc, DjangoPermissionDenied):
+        exc = exceptions.PermissionDenied()
+
+    response = drf_exception_handler(exc, context)
     if response is None:
-        log.exception("Nieobsłużony wyjątek", exc_info=exc)
-        return Response(_body("server_error", "Wystąpił błąd serwera. Zmiany zostały wycofane."), status=500)
-    if isinstance(exc, drf.ValidationError):
-        fields = _flatten(exc.detail)
-        response.data = _body("validation_error", _first_message(fields), fields)
-    else:
-        codes = {401: "authentication_failed", 403: "forbidden", 404: "not_found", 405: "method_not_allowed",
-                 429: "throttled"}
-        message = str(getattr(exc, "detail", "Błąd żądania."))
-        response.data = _body(codes.get(response.status_code, "error"), message)
-    return response
+        logger.exception("Nieobsłużony wyjątek w API", exc_info=exc)
+        return _error("server_error", "Wewnętrzny błąd serwera. Operacja została wycofana.", 500)
+
+    if isinstance(exc, exceptions.ValidationError):
+        detail = exc.detail
+        fields = detail if isinstance(detail, dict) else {"non_field_errors": detail}
+        return _error("validation_error", _flatten_message(fields), response.status_code, fields)
+
+    code = getattr(exc, "default_code", "error")
+    message = _flatten_message(response.data.get("detail", response.data)) if isinstance(response.data, dict) else str(response.data)
+    return _error(code, message, response.status_code)

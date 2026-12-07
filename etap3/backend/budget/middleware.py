@@ -1,27 +1,34 @@
-"""Nadrabianie transakcji cyklicznych (T7) przy pierwszym żądaniu danego dnia."""
 import logging
-
+import threading
 from django.conf import settings
 from django.utils import timezone
 
-log = logging.getLogger(__name__)
-_last_run = None
-
+logger = logging.getLogger("budget")
 
 class RecurringCatchUpMiddleware:
+    _lock = threading.Lock()
+    _last_run_date = None
     def __init__(self, get_response):
         self.get_response = get_response
-
     def __call__(self, request):
-        global _last_run
+        if getattr(settings, "RECURRING_CATCH_UP_ON_REQUEST", False):
+            self._maybe_run()
+        return self.get_response(request)
+
+    @classmethod
+    def _maybe_run(cls):
         today = timezone.localdate()
-        if getattr(settings, "RECURRING_CATCHUP", True) and _last_run != today:
-            _last_run = today
+        if cls._last_run_date == today:
+            return
+        with cls._lock:
+            if cls._last_run_date == today:
+                return
+            cls._last_run_date = today
             try:
                 from .services import generate_recurring_transactions
-                res = generate_recurring_transactions(today=today)
-                if res["created"] or res["errors"]:
-                    log.info("T7 przy starcie: %s", res)
-            except Exception:  # np. brak migracji – nie blokuj żądania
-                log.exception("Nadrabianie T7 nie powiodło się")
-        return self.get_response(request)
+                result = generate_recurring_transactions(today=today)
+                if result.created:
+                    logger.info("Nadrobiono %s transakcji cyklicznych", result.created)
+            except Exception:
+                logger.exception("Błąd nadrabiania transakcji cyklicznych")
+                

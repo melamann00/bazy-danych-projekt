@@ -1,0 +1,29 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Baza danych SQLite (tworzona przez migrate / seed_demo)
+backend/db.sqlite3
+backend/db.sqlite3-wal
+backend/db.sqlite3-shm
+backend/staticfiles/
+
+# LaTeX
+*.aux
+*.log
+*.out
+*.toc
+*.fls
+*.fdb_latexmk
+*.synctex.gz
+
+# IDE / system
+.idea/
+.vscode/
+.DS_Store
+node_modules/

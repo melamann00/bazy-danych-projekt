@@ -1,0 +1,4865 @@
+openapi: 3.0.3
+info:
+  title: Budżet domowy – API
+  version: 1.0.0
+  description: 'REST API aplikacji do zarządzania budżetem domowym (projekt Bazy Danych,
+    PWr). Kwoty przekazywane są w groszach (pola *_gr, liczby całkowite). Wszystkie
+    zasoby gospodarstwa dostępne są pod /api/households/{household_id}/… i tylko dla
+    aktywnych członków tego gospodarstwa. Uwierzytelnienie: POST /api/auth/token/
+    → nagłówek `Authorization: Bearer <access>`.'
+paths:
+  /api/auth/me/:
+    get:
+      operationId: auth_me_retrieve
+      summary: Dane zalogowanego użytkownika i profil (user_profile, relacja 1:1)
+      tags:
+      - auth
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Me'
+          description: ''
+    patch:
+      operationId: auth_me_partial_update
+      summary: Zmiana danych i ustawień profilu
+      tags:
+      - auth
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PatchedMeRequest'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/PatchedMeRequest'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/PatchedMeRequest'
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Me'
+          description: ''
+  /api/auth/register/:
+    post:
+      operationId: auth_register_create
+      summary: Rejestracja nowego użytkownika
+      tags:
+      - auth
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RegisterRequest'
+            examples:
+              NowyUżytkownik:
+                value:
+                  username: ola
+                  email: ola@example.com
+                  password: Bezpieczne-Haslo-1
+                  first_name: Ola
+                summary: Nowy użytkownik
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/RegisterRequest'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/RegisterRequest'
+        required: true
+      security:
+      - {}
+      responses:
+        '201':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Me'
+          description: ''
+        '400':
+          description: 'Błąd walidacji – {error: {code, message, fields}}'
+  /api/auth/token/:
+    post:
+      operationId: auth_token_create
+      description: |-
+        Takes a set of user credentials and returns an access and refresh JSON web
+        token pair to prove the authentication of those credentials.
+      tags:
+      - auth
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TokenObtainPairRequest'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/TokenObtainPairRequest'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/TokenObtainPairRequest'
+        required: true
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TokenObtainPair'
+          description: ''
+  /api/auth/token/refresh/:
+    post:
+      operationId: auth_token_refresh_create
+      description: |-
+        Takes a refresh type JSON web token and returns an access type JSON web
+        token if the refresh token is valid.
+      tags:
+      - auth
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TokenRefreshRequest'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/TokenRefreshRequest'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/TokenRefreshRequest'
+        required: true
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TokenRefresh'
+          description: ''
+  /api/households/:
+    get:
+      operationId: households_list
+      summary: Gospodarstwa, w których jestem aktywnym członkiem
+      parameters:
+      - name: ordering
+        required: false
+        in: query
+        description: Which field to use when ordering the results.
+        schema:
+          type: string
+      - name: page
+        required: false
+        in: query
+        description: A page number within the paginated result set.
+        schema:
+          type: integer
+      - name: page_size
+        required: false
+        in: query
+        description: Number of results to return per page.
+        schema:
+          type: integer
+      - name: search
+        required: false
+        in: query
+        description: A search term.
+        schema:
+          type: string
+      tags:
+      - households
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaginatedHouseholdList'
+          description: ''
+    post:
+      operationId: households_create
+      summary: Utworzenie gospodarstwa (twórca zostaje administratorem)
+      tags:
+      - households
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/HouseholdRequest'
+            examples:
+              NoweGospodarstwo:
+                value:
+                  name: Działka
+                  currency_code: PLN
+                summary: Nowe gospodarstwo
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/HouseholdRequest'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/HouseholdRequest'
+        required: true
+      security:
+      - jwtAuth: []
+      responses:
+        '201':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Household'
+          description: ''
+  /api/households/{household_id}/accounts/:
+    get:
+      operationId: households_accounts_list
+      summary: Konta gospodarstwa
+      parameters:
+      - in: query
+        name: account_type
+        schema:
+          type: string
+          enum:
+          - bank
+          - cash
+          - savings
+        description: |-
+          * `cash` - gotówka
+          * `bank` - rachunek bankowy
+          * `savings` - oszczędności
+      - in: path
+        name: household_id
+        schema:
+          type: integer
+        description: Identyfikator gospodarstwa (1 = „Wspólne mieszkanie” z `seed_demo`)
+        required: true
+        examples:
+          GospodarstwoDemo:
+            value: 1
+            summary: Gospodarstwo demo
+      - in: query
+        name: include_inactive
+        schema:
+          type: boolean
+        description: Uwzględnij rekordy usunięte logicznie (is_active = 0)
+      - name: ordering
+        required: false
+        in: query
+        description: Which field to use when ordering the results.
+        schema:
+          type: string
+      - name: page
+        required: false
+        in: query
+        description: A page number within the paginated result set.
+        schema:
+          type: integer
+      - name: page_size
+        required: false
+        in: query
+        description: Number of results to return per page.
+        schema:
+          type: integer
+      - name: search
+        required: false
+        in: query
+        description: A search term.
+        schema:
+          type: string
+      tags:
+      - accounts
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaginatedAccountList'
+          description: ''
+    post:
+      operationId: households_accounts_create
+      summary: Dodanie konta (saldo = saldo początkowe)
+      parameters:
+      - in: path
+        name: household_id
+        schema:
+          type: integer
+        description: Identyfikator gospodarstwa (1 = „Wspólne mieszkanie” z `seed_demo`)
+        required: true
+        examples:
+          GospodarstwoDemo:
+            value: 1
+            summary: Gospodarstwo demo
+      tags:
+      - accounts
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AccountRequest'
+            examples:
+              KontoOszczędnościowe:
+                value:
+                  name: Skarbonka
+                  account_type: savings
+                  initial_balance_gr: 50000
+                summary: Konto oszczędnościowe
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/AccountRequest'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/AccountRequest'
+        required: true
+      security:
+      - jwtAuth: []
+      responses:
+        '201':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Account'
+          description: ''
+  /api/households/{household_id}/accounts/{id}/:
+    get:
+      operationId: households_accounts_retrieve
+      parameters:
+      - in: path
+        name: household_id
+        schema:
+          type: integer
+        description: Identyfikator gospodarstwa (1 = „Wspólne mieszkanie” z `seed_demo`)
+        required: true
+        examples:
+          GospodarstwoDemo:
+            value: 1
+            summary: Gospodarstwo demo
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: A unique integer value identifying this konto.
+        required: true
+      tags:
+      - accounts
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Account'
+          description: ''
+    put:
+      operationId: households_accounts_update
+      summary: Edycja konta
+      parameters:
+      - in: path
+        name: household_id
+        schema:
+          type: integer
+        description: Identyfikator gospodarstwa (1 = „Wspólne mieszkanie” z `seed_demo`)
+        required: true
+        examples:
+          GospodarstwoDemo:
+            value: 1
+            summary: Gospodarstwo demo
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: A unique integer value identifying this konto.
+        required: true
+      tags:
+      - accounts
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AccountRequest'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/AccountRequest'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/AccountRequest'
+        required: true
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Account'
+          description: ''
+    patch:
+      operationId: households_accounts_partial_update
+      summary: Edycja konta (zmiana salda początkowego koryguje saldo)
+      parameters:
+      - in: path
+        name: household_id
+        schema:
+          type: integer
+        description: Identyfikator gospodarstwa (1 = „Wspólne mieszkanie” z `seed_demo`)
+        required: true
+        examples:
+          GospodarstwoDemo:
+            value: 1
+            summary: Gospodarstwo demo
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: A unique integer value identifying this konto.
+        required: true
+      tags:
+      - accounts
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PatchedAccountRequest'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/PatchedAccountRequest'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/PatchedAccountRequest'
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Account'
+          description: ''
+    delete:
+      operationId: households_accounts_destroy
+      summary: Dezaktywacja konta (usunięcie logiczne)
+      parameters:
+      - in: path
+        name: household_id
+        schema:
+          type: integer
+        description: Identyfikator gospodarstwa (1 = „Wspólne mieszkanie” z `seed_demo`)
+        required: true
+        examples:
+          GospodarstwoDemo:
+            value: 1
+            summary: Gospodarstwo demo
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: A unique integer value identifying this konto.
+        required: true
+      tags:
+      - accounts
+      security:
+      - jwtAuth: []
+      responses:
+        '204':
+          description: No response body
+  /api/households/{household_id}/accounts/{id}/restore/:
+    post:
+      operationId: households_accounts_restore_create
+      summary: Przywrócenie rekordu usuniętego logicznie
+      parameters:
+      - in: path
+        name: household_id
+        schema:
+          type: integer
+        description: Identyfikator gospodarstwa (1 = „Wspólne mieszkanie” z `seed_demo`)
+        required: true
+        examples:
+          GospodarstwoDemo:
+            value: 1
+            summary: Gospodarstwo demo
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: A unique integer value identifying this konto.
+        required: true
+      tags:
+      - accounts
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Account'
+          description: ''
+  /api/households/{household_id}/accounts/balance-check/:
+    get:
+      operationId: households_accounts_balance_check_list
+      summary: 'Q7: kontrola spójności sald (widok v_account_balance_check, WF.10)'
+      parameters:
+      - in: query
+        name: account_type
+        schema:
+          type: string
+          enum:
+          - bank
+          - cash
+          - savings
+        description: |-
+          * `cash` - gotówka
+          * `bank` - rachunek bankowy
+          * `savings` - oszczędności
+      - in: path
+        name: household_id
+        schema:
+          type: integer
+        description: Identyfikator gospodarstwa (1 = „Wspólne mieszkanie” z `seed_demo`)
+        required: true
+        examples:
+          GospodarstwoDemo:
+            value: 1
+            summary: Gospodarstwo demo
+      - name: ordering
+        required: false
+        in: query
+        description: Which field to use when ordering the results.
+        schema:
+          type: string
+      - name: search
+        required: false
+        in: query
+        description: A search term.
+        schema:
+          type: string
+      tags:
+      - accounts
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/BalanceCheck'
+          description: ''
+  /api/households/{household_id}/categories/:
+    get:
+      operationId: households_categories_list
+      summary: Kategorie gospodarstwa
+      parameters:
+      - in: query
+        name: category_type
+        schema:
+          type: string
+          enum:
+          - expense
+          - income
+        description: |-
+          * `income` - przychód
+          * `expense` - wydatek
+      - in: path
+        name: household_id
+        schema:
+          type: integer
+        description: Identyfikator gospodarstwa (1 = „Wspólne mieszkanie” z `seed_demo`)
+        required: true
+        examples:
+          GospodarstwoDemo:
+            value: 1
+            summary: Gospodarstwo demo
+      - in: query
+        name: include_inactive
+        schema:
+          type: boolean
+        description: Uwzględnij rekordy usunięte logicznie (is_active = 0)
+      - name: ordering
+        required: false
+        in: query
+        description: Which field to use when ordering the results.
+        schema:
+          type: string
+      - name: search
+        required: false
+        in: query
+        description: A search term.
+        schema:
+          type: string
+      tags:
+      - categories
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Category'
+          description: ''
+    post:
+      operationId: households_categories_create
+      parameters:
+      - in: path
+        name: household_id
+        schema:
+          type: integer
+        description: Identyfikator gospodarstwa (1 = „Wspólne mieszkanie” z `seed_demo`)
+        required: true
+        examples:
+          GospodarstwoDemo:
+            value: 1
+            summary: Gospodarstwo demo
+      tags:
+      - categories
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CategoryRequest'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/CategoryRequest'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/CategoryRequest'
+        required: true
+      security:
+      - jwtAuth: []
+      responses:
+        '201':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Category'
+          description: ''
+  /api/households/{household_id}/categories/{id}/:
+    get:
+      operationId: households_categories_retrieve
+      parameters:
+      - in: path
+        name: household_id
+        schema:
+          type: integer
+        description: Identyfikator gospodarstwa (1 = „Wspólne mieszkanie” z `seed_demo`)
+        required: true
+        examples:
+          GospodarstwoDemo:
+            value: 1
+            summary: Gospodarstwo demo
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: A unique integer value identifying this kategoria.
+        required: true
+      tags:
+      - categories
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Category'
+          description: ''
+    put:
+      operationId: households_categories_update
+      parameters:
+      - in: path
+        name: household_id
+        schema:
+          type: integer
+        description: Identyfikator gospodarstwa (1 = „Wspólne mieszkanie” z `seed_demo`)
+        required: true
+        examples:
+          GospodarstwoDemo:
+            value: 1
+            summary: Gospodarstwo demo
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: A unique integer value identifying this kategoria.
+        required: true
+      tags:
+      - categories
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CategoryRequest'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/CategoryRequest'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/CategoryRequest'
+        required: true
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Category'
+          description: ''
+    patch:
+      operationId: households_categories_partial_update
+      parameters:
+      - in: path
+        name: household_id
+        schema:
+          type: integer
+        description: Identyfikator gospodarstwa (1 = „Wspólne mieszkanie” z `seed_demo`)
+        required: true
+        examples:
+          GospodarstwoDemo:
+            value: 1
+            summary: Gospodarstwo demo
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: A unique integer value identifying this kategoria.
+        required: true
+      tags:
+      - categories
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PatchedCategoryRequest'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/PatchedCategoryRequest'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/PatchedCategoryRequest'
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Category'
+          description: ''
+    delete:
+      operationId: households_categories_destroy
+      summary: Dezaktywacja kategorii (usunięcie logiczne)
+      parameters:
+      - in: path
+        name: household_id
+        schema:
+          type: integer
+        description: Identyfikator gospodarstwa (1 = „Wspólne mieszkanie” z `seed_demo`)
+        required: true
+        examples:
+          GospodarstwoDemo:
+            value: 1
+            summary: Gospodarstwo demo
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: A unique integer value identifying this kategoria.
+        required: true
+      tags:
+      - categories
+      security:
+      - jwtAuth: []
+      responses:
+        '204':
+          description: No response body
+  /api/households/{household_id}/categories/{id}/restore/:
+    post:
+      operationId: households_categories_restore_create
+      summary: Przywrócenie rekordu usuniętego logicznie
+      parameters:
+      - in: path
+        name: household_id
+        schema:
+          type: integer
+        description: Identyfikator gospodarstwa (1 = „Wspólne mieszkanie” z `seed_demo`)
+        required: true
+        examples:
+          GospodarstwoDemo:
+            value: 1
+            summary: Gospodarstwo demo
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: A unique integer value identifying this kategoria.
+        required: true
+      tags:
+      - categories
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Category'
+          description: ''
+  /api/households/{household_id}/goals/:
+    get:
+      operationId: households_goals_list
+      summary: Cele oszczędnościowe z postępem
+      parameters:
+      - in: path
+        name: household_id
+        schema:
+          type: integer
+        description: Identyfikator gospodarstwa (1 = „Wspólne mieszkanie” z `seed_demo`)
+        required: true
+        examples:
+          GospodarstwoDemo:
+            value: 1
+            summary: Gospodarstwo demo
+      - name: ordering
+        required: false
+        in: query
+        description: Which field to use when ordering the results.
+        schema:
+          type: string
+      - name: page
+        required: false
+        in: query
+        description: A page number within the paginated result set.
+        schema:
+          type: integer
+      - name: page_size
+        required: false
+        in: query
+        description: Number of results to return per page.
+        schema:
+          type: integer
+      - name: search
+        required: false
+        in: query
+        description: A search term.
+        schema:
+          type: string
+      - in: query
+        name: status
+        schema:
+          type: string
+          enum:
+          - achieved
+          - cancelled
+          - in_progress
+      tags:
+      - goals
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaginatedSavingsGoalList'
+          description: ''
+    post:
+      operationId: households_goals_create
+      summary: Utworzenie celu oszczędnościowego
+      parameters:
+      - in: path
+        name: household_id
+        schema:
+          type: integer
+        description: Identyfikator gospodarstwa (1 = „Wspólne mieszkanie” z `seed_demo`)
+        required: true
+        examples:
+          GospodarstwoDemo:
+            value: 1
+            summary: Gospodarstwo demo
+      tags:
+      - goals
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SavingsGoalRequest'
+            examples:
+              Rower:
+                value:
+                  name: Rower
+                  target_gr: 150000
+                  deadline: '2027-05-01'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/SavingsGoalRequest'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/SavingsGoalRequest'
+        required: true
+      security:
+      - jwtAuth: []
+      responses:
+        '201':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SavingsGoal'
+          description: ''
+  /api/households/{household_id}/goals/{id}/:
+    get:
+      operationId: households_goals_retrieve
+      parameters:
+      - in: path
+        name: household_id
+        schema:
+          type: integer
+        description: Identyfikator gospodarstwa (1 = „Wspólne mieszkanie” z `seed_demo`)
+        required: true
+        examples:
+          GospodarstwoDemo:
+            value: 1
+            summary: Gospodarstwo demo
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: A unique integer value identifying this cel oszczędnościowy.
+        required: true
+      tags:
+      - goals
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SavingsGoal'
+          description: ''
+    patch:
+      operationId: households_goals_partial_update
+      summary: Edycja celu (zmiana kwoty docelowej przelicza status)
+      parameters:
+      - in: path
+        name: household_id
+        schema:
+          type: integer
+        description: Identyfikator gospodarstwa (1 = „Wspólne mieszkanie” z `seed_demo`)
+        required: true
+        examples:
+          GospodarstwoDemo:
+            value: 1
+            summary: Gospodarstwo demo
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: A unique integer value identifying this cel oszczędnościowy.
+        required: true
+      tags:
+      - goals
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PatchedSavingsGoalRequest'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/PatchedSavingsGoalRequest'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/PatchedSavingsGoalRequest'
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SavingsGoal'
+          description: ''
+    delete:
+      operationId: households_goals_destroy
+      summary: Usunięcie logiczne celu
+      parameters:
+      - in: path
+        name: household_id
+        schema:
+          type: integer
+        description: Identyfikator gospodarstwa (1 = „Wspólne mieszkanie” z `seed_demo`)
+        required: true
+        examples:
+          GospodarstwoDemo:
+            value: 1
+            summary: Gospodarstwo demo
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: A unique integer value identifying this cel oszczędnościowy.
+        required: true
+      tags:
+      - goals
+      security:
+      - jwtAuth: []
+      responses:
+        '204':
+          description: No response body
+  /api/households/{household_id}/goals/{id}/cancel/:
+    post:
+      operationId: households_goals_cancel_create
+      summary: Anulowanie celu
+      parameters:
+      - in: path
+        name: household_id
+        schema:
+          type: integer
+        description: Identyfikator gospodarstwa (1 = „Wspólne mieszkanie” z `seed_demo`)
+        required: true
+        examples:
+          GospodarstwoDemo:
+            value: 1
+            summary: Gospodarstwo demo
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: A unique integer value identifying this cel oszczędnościowy.
+        required: true
+      tags:
+      - goals
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SavingsGoal'
+          description: ''
+        '400':
+          description: 'Błąd walidacji – {error: {code, message, fields}}'
+        '401':
+          description: Brak lub nieważny token JWT
+        '403':
+          description: Brak uprawnień (np. wymagana rola administratora)
+        '404':
+          description: Zasób nie istnieje lub nie należy do Twojego gospodarstwa
+  /api/households/{household_id}/goals/{id}/contributions/:
+    get:
+      operationId: households_goals_contributions_list
+      summary: Wpłaty na cel
+      parameters:
+      - in: path
+        name: household_id
+        schema:
+          type: integer
+        description: Identyfikator gospodarstwa (1 = „Wspólne mieszkanie” z `seed_demo`)
+        required: true
+        examples:
+          GospodarstwoDemo:
+            value: 1
+            summary: Gospodarstwo demo
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: A unique integer value identifying this cel oszczędnościowy.
+        required: true
+      tags:
+      - goals
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/GoalContribution'
+          description: ''
+    post:
+      operationId: households_goals_contributions_create
+      summary: 'T8: wpłata na cel (osiągnięcie kwoty → status „achieved”)'
+      parameters:
+      - in: path
+        name: household_id
+        schema:
+          type: integer
+        description: Identyfikator gospodarstwa (1 = „Wspólne mieszkanie” z `seed_demo`)
+        required: true
+        examples:
+          GospodarstwoDemo:
+            value: 1
+            summary: Gospodarstwo demo
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: Identyfikator celu (1 = „Wakacje w Chorwacji” z seed_demo)
+        required: true
+        examples:
+          CelDemo:
+            value: 1
+            summary: Cel demo
+      tags:
+      - goals
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GoalContributionRequest'
+            examples:
+              Wpłata(cel1:Wakacje):
+                value:
+                  amount_gr: 50000
+                  contributed_on: '2026-11-09'
+                  note: Miesięczna wpłata
+                summary: 'Wpłata (cel 1: Wakacje)'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/GoalContributionRequest'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/GoalContributionRequest'
+        required: true
+      security:
+      - jwtAuth: []
+      responses:
+        '201':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ContributionResult'
+          description: ''
+        '400':
+          description: 'Błąd walidacji – {error: {code, message, fields}}'
+        '401':
+          description: Brak lub nieważny token JWT
+        '403':
+          description: Brak uprawnień (np. wymagana rola administratora)
+        '404':
+          description: Zasób nie istnieje lub nie należy do Twojego gospodarstwa
+  /api/households/{household_id}/goals/{id}/contributions/{contribution_id}/:
+    delete:
+      operationId: households_goals_contributions_destroy
+      summary: Usunięcie logiczne wpłaty (status celu jest przeliczany)
+      parameters:
+      - in: path
+        name: contribution_id
+        schema:
+          type: integer
+        required: true
+      - in: path
+        name: household_id
+        schema:
+          type: integer
+        description: Identyfikator gospodarstwa (1 = „Wspólne mieszkanie” z `seed_demo`)
+        required: true
+        examples:
+          GospodarstwoDemo:
+            value: 1
+            summary: Gospodarstwo demo
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: A unique integer value identifying this cel oszczędnościowy.
+        required: true
+      tags:
+      - goals
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SavingsGoal'
+          description: ''
+        '400':
+          description: 'Błąd walidacji – {error: {code, message, fields}}'
+        '401':
+          description: Brak lub nieważny token JWT
+        '403':
+          description: Brak uprawnień (np. wymagana rola administratora)
+        '404':
+          description: Zasób nie istnieje lub nie należy do Twojego gospodarstwa
+  /api/households/{household_id}/goals/progress/:
+    get:
+      operationId: households_goals_progress_list
+      summary: 'Q7: postęp celów (widok v_goal_progress)'
+      parameters:
+      - in: path
+        name: household_id
+        schema:
+          type: integer
+        description: Identyfikator gospodarstwa (1 = „Wspólne mieszkanie” z `seed_demo`)
+        required: true
+        examples:
+          GospodarstwoDemo:
+            value: 1
+            summary: Gospodarstwo demo
+      tags:
+      - goals
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/GoalProgress'
+          description: ''
+  /api/households/{household_id}/limits/:
+    get:
+      operationId: households_limits_list
+      summary: Limity miesięczne
+      parameters:
+      - in: query
+        name: category
+        schema:
+          type: integer
+      - in: path
+        name: household_id
+        schema:
+          type: integer
+        description: Identyfikator gospodarstwa (1 = „Wspólne mieszkanie” z `seed_demo`)
+        required: true
+        examples:
+          GospodarstwoDemo:
+            value: 1
+            summary: Gospodarstwo demo
+      - in: query
+        name: month
+        schema:
+          type: string
+        description: Miesiąc RRRR-MM
+      - name: ordering
+        required: false
+        in: query
+        description: Which field to use when ordering the results.
+        schema:
+          type: string
+      - name: page
+        required: false
+        in: query
+        description: A page number within the paginated result set.
+        schema:
+          type: integer
+      - name: page_size
+        required: false
+        in: query
+        description: Number of results to return per page.
+        schema:
+          type: integer
+      - name: search
+        required: false
+        in: query
+        description: A search term.
+        schema:
+          type: string
+      tags:
+      - limits
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaginatedMonthlyLimitList'
+          description: ''
+    post:
+      operationId: households_limits_create
+      summary: 'T6: ustawienie limitu (upsert dla pary kategoria–miesiąc)'
+      parameters:
+      - in: path
+        name: household_id
+        schema:
+          type: integer
+        description: Identyfikator gospodarstwa (1 = „Wspólne mieszkanie” z `seed_demo`)
+        required: true
+        examples:
+          GospodarstwoDemo:
+            value: 1
+            summary: Gospodarstwo demo
+      tags:
+      - limits
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MonthlyLimitRequest'
+            examples:
+              LimitRozrywkaWBieżącymMiesiącu:
+                value:
+                  category: 5
+                  month: 2026-11
+                  limit_gr: 30000
+                  warning_pct: 70
+                summary: Limit Rozrywka w bieżącym miesiącu
+              KategoriaPrzychodu→400:
+                value:
+                  category: 8
+                  month: 2026-11
+                  limit_gr: 1000
+                summary: Kategoria przychodu → 400
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/MonthlyLimitRequest'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/MonthlyLimitRequest'
+        required: true
+      security:
+      - jwtAuth: []
+      responses:
+        '201':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MonthlyLimit'
+          description: ''
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MonthlyLimit'
+          description: ''
+        '400':
+          description: 'Błąd walidacji – {error: {code, message, fields}}'
+        '401':
+          description: Brak lub nieważny token JWT
+        '403':
+          description: Brak uprawnień (np. wymagana rola administratora)
+        '404':
+          description: Zasób nie istnieje lub nie należy do Twojego gospodarstwa
+  /api/households/{household_id}/limits/{id}/:
+    get:
+      operationId: households_limits_retrieve
+      parameters:
+      - in: path
+        name: household_id
+        schema:
+          type: integer
+        description: Identyfikator gospodarstwa (1 = „Wspólne mieszkanie” z `seed_demo`)
+        required: true
+        examples:
+          GospodarstwoDemo:
+            value: 1
+            summary: Gospodarstwo demo
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: A unique integer value identifying this limit miesięczny.
+        required: true
+      tags:
+      - limits
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MonthlyLimit'
+          description: ''
+    patch:
+      operationId: households_limits_partial_update
+      summary: 'T6: zmiana kwoty / progu limitu'
+      parameters:
+      - in: path
+        name: household_id
+        schema:
+          type: integer
+        description: Identyfikator gospodarstwa (1 = „Wspólne mieszkanie” z `seed_demo`)
+        required: true
+        examples:
+          GospodarstwoDemo:
+            value: 1
+            summary: Gospodarstwo demo
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: A unique integer value identifying this limit miesięczny.
+        required: true
+      tags:
+      - limits
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PatchedMonthlyLimitUpdateRequest'
+            examples:
+              NowaKwotaIPróg:
+                value:
+                  limit_gr: 40000
+                  warning_pct: 80
+                summary: Nowa kwota i próg
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/PatchedMonthlyLimitUpdateRequest'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/PatchedMonthlyLimitUpdateRequest'
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MonthlyLimit'
+          description: ''
+    delete:
+      operationId: households_limits_destroy
+      summary: Usunięcie logiczne limitu
+      parameters:
+      - in: path
+        name: household_id
+        schema:
+          type: integer
+        description: Identyfikator gospodarstwa (1 = „Wspólne mieszkanie” z `seed_demo`)
+        required: true
+        examples:
+          GospodarstwoDemo:
+            value: 1
+            summary: Gospodarstwo demo
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: A unique integer value identifying this limit miesięczny.
+        required: true
+      tags:
+      - limits
+      security:
+      - jwtAuth: []
+      responses:
+        '204':
+          description: No response body
+  /api/households/{household_id}/limits/usage/:
+    get:
+      operationId: households_limits_usage_list
+      summary: 'Q7: wykorzystanie limitów w miesiącu (widok v_budget_usage)'
+      parameters:
+      - in: path
+        name: household_id
+        schema:
+          type: integer
+        description: Identyfikator gospodarstwa (1 = „Wspólne mieszkanie” z `seed_demo`)
+        required: true
+        examples:
+          GospodarstwoDemo:
+            value: 1
+            summary: Gospodarstwo demo
+      - in: query
+        name: month
+        schema:
+          type: string
+        description: Miesiąc RRRR-MM
+        required: true
+      tags:
+      - limits
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/BudgetUsage'
+          description: ''
+  /api/households/{household_id}/members/:
+    get:
+      operationId: households_members_list
+      summary: Członkowie i zaproszenia gospodarstwa
+      parameters:
+      - in: path
+        name: household_id
+        schema:
+          type: integer
+        description: Identyfikator gospodarstwa (1 = „Wspólne mieszkanie” z `seed_demo`)
+        required: true
+        examples:
+          GospodarstwoDemo:
+            value: 1
+            summary: Gospodarstwo demo
+      - name: ordering
+        required: false
+        in: query
+        description: Which field to use when ordering the results.
+        schema:
+          type: string
+      - name: search
+        required: false
+        in: query
+        description: A search term.
+        schema:
+          type: string
+      tags:
+      - households
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Member'
+          description: ''
+    post:
+      operationId: households_members_create
+      summary: 'T5: zaproszenie użytkownika (login lub e-mail) – tylko administrator'
+      parameters:
+      - in: path
+        name: household_id
+        schema:
+          type: integer
+        description: Identyfikator gospodarstwa (1 = „Wspólne mieszkanie” z `seed_demo`)
+        required: true
+        examples:
+          GospodarstwoDemo:
+            value: 1
+            summary: Gospodarstwo demo
+      tags:
+      - households
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/InviteRequest'
+            examples:
+              PoLoginie:
+                value:
+                  identifier: ewa
+                summary: Po loginie
+              PoE-mailu:
+                value:
+                  identifier: ewa.zielinska@example.com
+                summary: Po e-mailu
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/InviteRequest'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/InviteRequest'
+        required: true
+      security:
+      - jwtAuth: []
+      responses:
+        '201':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Member'
+          description: ''
+        '400':
+          description: 'Błąd walidacji – {error: {code, message, fields}}'
+        '401':
+          description: Brak lub nieważny token JWT
+        '403':
+          description: Brak uprawnień (np. wymagana rola administratora)
+        '404':
+          description: Zasób nie istnieje lub nie należy do Twojego gospodarstwa
+  /api/households/{household_id}/members/{id}/:
+    patch:
+      operationId: households_members_partial_update
+      summary: Zmiana roli członka – tylko administrator
+      parameters:
+      - in: path
+        name: household_id
+        schema:
+          type: integer
+        description: Identyfikator gospodarstwa (1 = „Wspólne mieszkanie” z `seed_demo`)
+        required: true
+        examples:
+          GospodarstwoDemo:
+            value: 1
+            summary: Gospodarstwo demo
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: A unique integer value identifying this członkostwo.
+        required: true
+      tags:
+      - households
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PatchedRoleRequest'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/PatchedRoleRequest'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/PatchedRoleRequest'
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Member'
+          description: ''
+        '400':
+          description: 'Błąd walidacji – {error: {code, message, fields}}'
+        '401':
+          description: Brak lub nieważny token JWT
+        '403':
+          description: Brak uprawnień (np. wymagana rola administratora)
+        '404':
+          description: Zasób nie istnieje lub nie należy do Twojego gospodarstwa
+    delete:
+      operationId: households_members_destroy
+      summary: 'T5: usunięcie członka (administrator) lub opuszczenie gospodarstwa'
+      parameters:
+      - in: path
+        name: household_id
+        schema:
+          type: integer
+        description: Identyfikator gospodarstwa (1 = „Wspólne mieszkanie” z `seed_demo`)
+        required: true
+        examples:
+          GospodarstwoDemo:
+            value: 1
+            summary: Gospodarstwo demo
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: A unique integer value identifying this członkostwo.
+        required: true
+      tags:
+      - households
+      security:
+      - jwtAuth: []
+      responses:
+        '204':
+          description: No response body
+        '400':
+          description: 'Błąd walidacji – {error: {code, message, fields}}'
+        '401':
+          description: Brak lub nieważny token JWT
+        '403':
+          description: Brak uprawnień (np. wymagana rola administratora)
+        '404':
+          description: Zasób nie istnieje lub nie należy do Twojego gospodarstwa
+  /api/households/{household_id}/recurring-rules/:
+    get:
+      operationId: households_recurring_rules_list
+      summary: Reguły cykliczne
+      parameters:
+      - in: query
+        name: account
+        schema:
+          type: integer
+      - in: query
+        name: category
+        schema:
+          type: integer
+      - in: query
+        name: frequency
+        schema:
+          type: string
+          enum:
+          - monthly
+          - weekly
+          - yearly
+        description: |-
+          * `weekly` - co tydzień
+          * `monthly` - co miesiąc
+          * `yearly` - co rok
+      - in: path
+        name: household_id
+        schema:
+          type: integer
+        description: Identyfikator gospodarstwa (1 = „Wspólne mieszkanie” z `seed_demo`)
+        required: true
+        examples:
+          GospodarstwoDemo:
+            value: 1
+            summary: Gospodarstwo demo
+      - in: query
+        name: include_inactive
+        schema:
+          type: boolean
+        description: Uwzględnij rekordy usunięte logicznie (is_active = 0)
+      - name: ordering
+        required: false
+        in: query
+        description: Which field to use when ordering the results.
+        schema:
+          type: string
+      - name: page
+        required: false
+        in: query
+        description: A page number within the paginated result set.
+        schema:
+          type: integer
+      - name: page_size
+        required: false
+        in: query
+        description: Number of results to return per page.
+        schema:
+          type: integer
+      - name: search
+        required: false
+        in: query
+        description: A search term.
+        schema:
+          type: string
+      - in: query
+        name: status
+        schema:
+          type: string
+          enum:
+          - active
+          - paused
+        description: |-
+          * `active` - aktywna
+          * `paused` - wstrzymana
+      tags:
+      - recurring
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaginatedRecurringRuleList'
+          description: ''
+    post:
+      operationId: households_recurring_rules_create
+      summary: Utworzenie reguły (typ wynika z kategorii, wyliczany jest pierwszy
+        termin)
+      parameters:
+      - in: path
+        name: household_id
+        schema:
+          type: integer
+        description: Identyfikator gospodarstwa (1 = „Wspólne mieszkanie” z `seed_demo`)
+        required: true
+        examples:
+          GospodarstwoDemo:
+            value: 1
+            summary: Gospodarstwo demo
+      tags:
+      - recurring
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RecurringRuleRequest'
+            examples:
+              AbonamentCoMiesiąc31.Dnia:
+                value:
+                  account: 2
+                  category: 6
+                  amount_gr: 2999
+                  frequency: monthly
+                  day_of_month: 31
+                  start_date: '2026-11-09'
+                  description: Serwis streamingowy
+                summary: Abonament co miesiąc 31. dnia
+              CoTydzień:
+                value:
+                  account: 3
+                  category: 3
+                  amount_gr: 1500
+                  frequency: weekly
+                  start_date: '2026-11-09'
+                  description: Bilet tygodniowy
+                summary: Co tydzień
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/RecurringRuleRequest'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/RecurringRuleRequest'
+        required: true
+      security:
+      - jwtAuth: []
+      responses:
+        '201':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RecurringRule'
+          description: ''
+  /api/households/{household_id}/recurring-rules/{id}/:
+    get:
+      operationId: households_recurring_rules_retrieve
+      parameters:
+      - in: path
+        name: household_id
+        schema:
+          type: integer
+        description: Identyfikator gospodarstwa (1 = „Wspólne mieszkanie” z `seed_demo`)
+        required: true
+        examples:
+          GospodarstwoDemo:
+            value: 1
+            summary: Gospodarstwo demo
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: A unique integer value identifying this reguła cykliczna.
+        required: true
+      tags:
+      - recurring
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RecurringRule'
+          description: ''
+    patch:
+      operationId: households_recurring_rules_partial_update
+      summary: Edycja reguły (zmiana harmonogramu przelicza next_run_date)
+      parameters:
+      - in: path
+        name: household_id
+        schema:
+          type: integer
+        description: Identyfikator gospodarstwa (1 = „Wspólne mieszkanie” z `seed_demo`)
+        required: true
+        examples:
+          GospodarstwoDemo:
+            value: 1
+            summary: Gospodarstwo demo
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: A unique integer value identifying this reguła cykliczna.
+        required: true
+      tags:
+      - recurring
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PatchedRecurringRuleRequest'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/PatchedRecurringRuleRequest'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/PatchedRecurringRuleRequest'
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RecurringRule'
+          description: ''
+    delete:
+      operationId: households_recurring_rules_destroy
+      summary: Dezaktywacja reguły
+      parameters:
+      - in: path
+        name: household_id
+        schema:
+          type: integer
+        description: Identyfikator gospodarstwa (1 = „Wspólne mieszkanie” z `seed_demo`)
+        required: true
+        examples:
+          GospodarstwoDemo:
+            value: 1
+            summary: Gospodarstwo demo
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: A unique integer value identifying this reguła cykliczna.
+        required: true
+      tags:
+      - recurring
+      security:
+      - jwtAuth: []
+      responses:
+        '204':
+          description: No response body
+  /api/households/{household_id}/recurring-rules/{id}/pause/:
+    post:
+      operationId: households_recurring_rules_pause_create
+      summary: Wstrzymanie reguły
+      parameters:
+      - in: path
+        name: household_id
+        schema:
+          type: integer
+        description: Identyfikator gospodarstwa (1 = „Wspólne mieszkanie” z `seed_demo`)
+        required: true
+        examples:
+          GospodarstwoDemo:
+            value: 1
+            summary: Gospodarstwo demo
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: A unique integer value identifying this reguła cykliczna.
+        required: true
+      tags:
+      - recurring
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RecurringRule'
+          description: ''
+  /api/households/{household_id}/recurring-rules/{id}/resume/:
+    post:
+      operationId: households_recurring_rules_resume_create
+      summary: Wznowienie reguły (zaległe terminy zostaną nadrobione przez T7)
+      parameters:
+      - in: path
+        name: household_id
+        schema:
+          type: integer
+        description: Identyfikator gospodarstwa (1 = „Wspólne mieszkanie” z `seed_demo`)
+        required: true
+        examples:
+          GospodarstwoDemo:
+            value: 1
+            summary: Gospodarstwo demo
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: A unique integer value identifying this reguła cykliczna.
+        required: true
+      tags:
+      - recurring
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RecurringRule'
+          description: ''
+  /api/households/{household_id}/recurring-rules/generate/:
+    post:
+      operationId: households_recurring_rules_generate_create
+      summary: 'T7: generowanie zaległych transakcji cyklicznych gospodarstwa (idempotentne)'
+      parameters:
+      - in: path
+        name: household_id
+        schema:
+          type: integer
+        description: Identyfikator gospodarstwa (1 = „Wspólne mieszkanie” z `seed_demo`)
+        required: true
+        examples:
+          GospodarstwoDemo:
+            value: 1
+            summary: Gospodarstwo demo
+      tags:
+      - recurring
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GenerationResult'
+          description: ''
+  /api/households/{household_id}/reports/balance/:
+    get:
+      operationId: households_reports_balance_retrieve
+      summary: 'Q3: bilans okresu – przychody, wydatki, saldo (bez przelewów)'
+      parameters:
+      - in: query
+        name: account
+        schema:
+          type: integer
+        description: 'Filtr: konto'
+      - in: query
+        name: date_from
+        schema:
+          type: string
+          format: date
+        description: Początek okresu (włącznie)
+        required: true
+      - in: query
+        name: date_to
+        schema:
+          type: string
+          format: date
+        description: Koniec okresu (wyłącznie) – przedział półotwarty
+        required: true
+      - in: path
+        name: household_id
+        schema:
+          type: integer
+        description: Identyfikator gospodarstwa (1 = „Wspólne mieszkanie” z `seed_demo`)
+        required: true
+        examples:
+          GospodarstwoDemo:
+            value: 1
+            summary: Gospodarstwo demo
+      - in: query
+        name: user
+        schema:
+          type: integer
+        description: 'Filtr: członek gospodarstwa (created_by)'
+      tags:
+      - reports
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PeriodBalance'
+          description: ''
+  /api/households/{household_id}/reports/budget-alerts/:
+    get:
+      operationId: households_reports_budget_alerts_list
+      summary: 'Q2: kategorie w strefie ostrzeżenia lub po przekroczeniu limitu (GROUP
+        BY + HAVING)'
+      parameters:
+      - in: path
+        name: household_id
+        schema:
+          type: integer
+        description: Identyfikator gospodarstwa (1 = „Wspólne mieszkanie” z `seed_demo`)
+        required: true
+        examples:
+          GospodarstwoDemo:
+            value: 1
+            summary: Gospodarstwo demo
+      - in: query
+        name: month
+        schema:
+          type: string
+        required: true
+      tags:
+      - reports
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/BudgetAlerts'
+          description: ''
+  /api/households/{household_id}/reports/expenses-by-category/:
+    get:
+      operationId: households_reports_expenses_by_category_list
+      summary: 'Q1: wydatki (lub przychody) wg kategorii w okresie'
+      parameters:
+      - in: query
+        name: account
+        schema:
+          type: integer
+        description: 'Filtr: konto'
+      - in: query
+        name: date_from
+        schema:
+          type: string
+          format: date
+        description: Początek okresu (włącznie)
+        required: true
+      - in: query
+        name: date_to
+        schema:
+          type: string
+          format: date
+        description: Koniec okresu (wyłącznie) – przedział półotwarty
+        required: true
+      - in: path
+        name: household_id
+        schema:
+          type: integer
+        description: Identyfikator gospodarstwa (1 = „Wspólne mieszkanie” z `seed_demo`)
+        required: true
+        examples:
+          GospodarstwoDemo:
+            value: 1
+            summary: Gospodarstwo demo
+      - in: query
+        name: tx_type
+        schema:
+          enum:
+          - expense
+          - income
+          type: string
+          default: expense
+          minLength: 1
+        description: |-
+          * `expense` - expense
+          * `income` - income
+      - in: query
+        name: user
+        schema:
+          type: integer
+        description: 'Filtr: członek gospodarstwa (created_by)'
+      tags:
+      - reports
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/CategoryTotals'
+          description: ''
+  /api/households/{household_id}/reports/expenses-by-user/:
+    get:
+      operationId: households_reports_expenses_by_user_list
+      summary: 'Q4: wydatki wg osoby z udziałem procentowym (SUM() OVER ())'
+      parameters:
+      - in: query
+        name: account
+        schema:
+          type: integer
+        description: 'Filtr: konto'
+      - in: query
+        name: date_from
+        schema:
+          type: string
+          format: date
+        description: Początek okresu (włącznie)
+        required: true
+      - in: query
+        name: date_to
+        schema:
+          type: string
+          format: date
+        description: Koniec okresu (wyłącznie) – przedział półotwarty
+        required: true
+      - in: path
+        name: household_id
+        schema:
+          type: integer
+        description: Identyfikator gospodarstwa (1 = „Wspólne mieszkanie” z `seed_demo`)
+        required: true
+        examples:
+          GospodarstwoDemo:
+            value: 1
+            summary: Gospodarstwo demo
+      - in: query
+        name: user
+        schema:
+          type: integer
+        description: 'Filtr: członek gospodarstwa (created_by)'
+      tags:
+      - reports
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/UserTotals'
+          description: ''
+  /api/households/{household_id}/reports/monthly/:
+    get:
+      operationId: households_reports_monthly_retrieve
+      summary: 'UC.10: raport miesięczny – bilans, wydatki i przychody wg kategorii
+        z limitami, alerty'
+      parameters:
+      - in: query
+        name: account
+        schema:
+          type: integer
+      - in: path
+        name: household_id
+        schema:
+          type: integer
+        description: Identyfikator gospodarstwa (1 = „Wspólne mieszkanie” z `seed_demo`)
+        required: true
+        examples:
+          GospodarstwoDemo:
+            value: 1
+            summary: Gospodarstwo demo
+      - in: query
+        name: month
+        schema:
+          type: string
+          pattern: ^\d{4}-\d{2}$
+          example: 2026-11
+        description: Miesiąc RRRR-MM
+        required: true
+      - in: query
+        name: user
+        schema:
+          type: integer
+      tags:
+      - reports
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: ''
+  /api/households/{household_id}/reports/monthly-trend/:
+    get:
+      operationId: households_reports_monthly_trend_list
+      summary: 'Q5: trend miesięczny (rekurencyjne CTE + LAG)'
+      parameters:
+      - in: query
+        name: account
+        schema:
+          type: integer
+      - in: path
+        name: household_id
+        schema:
+          type: integer
+        description: Identyfikator gospodarstwa (1 = „Wspólne mieszkanie” z `seed_demo`)
+        required: true
+        examples:
+          GospodarstwoDemo:
+            value: 1
+            summary: Gospodarstwo demo
+      - in: query
+        name: month_from
+        schema:
+          type: string
+          pattern: ^\d{4}-\d{2}$
+          example: 2026-11
+        required: true
+      - in: query
+        name: month_to
+        schema:
+          type: string
+          pattern: ^\d{4}-\d{2}$
+          example: 2026-11
+        required: true
+      - in: query
+        name: tx_type
+        schema:
+          enum:
+          - expense
+          - income
+          type: string
+          default: expense
+          minLength: 1
+        description: |-
+          * `expense` - expense
+          * `income` - income
+      - in: query
+        name: user
+        schema:
+          type: integer
+      tags:
+      - reports
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/MonthlyTrend'
+          description: ''
+  /api/households/{household_id}/tags/:
+    get:
+      operationId: households_tags_list
+      summary: Tagi gospodarstwa
+      parameters:
+      - in: path
+        name: household_id
+        schema:
+          type: integer
+        description: Identyfikator gospodarstwa (1 = „Wspólne mieszkanie” z `seed_demo`)
+        required: true
+        examples:
+          GospodarstwoDemo:
+            value: 1
+            summary: Gospodarstwo demo
+      - in: query
+        name: include_inactive
+        schema:
+          type: boolean
+        description: Uwzględnij rekordy usunięte logicznie (is_active = 0)
+      - name: ordering
+        required: false
+        in: query
+        description: Which field to use when ordering the results.
+        schema:
+          type: string
+      - name: search
+        required: false
+        in: query
+        description: A search term.
+        schema:
+          type: string
+      tags:
+      - tags
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Tag'
+          description: ''
+    post:
+      operationId: households_tags_create
+      parameters:
+      - in: path
+        name: household_id
+        schema:
+          type: integer
+        description: Identyfikator gospodarstwa (1 = „Wspólne mieszkanie” z `seed_demo`)
+        required: true
+        examples:
+          GospodarstwoDemo:
+            value: 1
+            summary: Gospodarstwo demo
+      tags:
+      - tags
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TagRequest'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/TagRequest'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/TagRequest'
+        required: true
+      security:
+      - jwtAuth: []
+      responses:
+        '201':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Tag'
+          description: ''
+  /api/households/{household_id}/tags/{id}/:
+    get:
+      operationId: households_tags_retrieve
+      parameters:
+      - in: path
+        name: household_id
+        schema:
+          type: integer
+        description: Identyfikator gospodarstwa (1 = „Wspólne mieszkanie” z `seed_demo`)
+        required: true
+        examples:
+          GospodarstwoDemo:
+            value: 1
+            summary: Gospodarstwo demo
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: A unique integer value identifying this tag.
+        required: true
+      tags:
+      - tags
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Tag'
+          description: ''
+    put:
+      operationId: households_tags_update
+      parameters:
+      - in: path
+        name: household_id
+        schema:
+          type: integer
+        description: Identyfikator gospodarstwa (1 = „Wspólne mieszkanie” z `seed_demo`)
+        required: true
+        examples:
+          GospodarstwoDemo:
+            value: 1
+            summary: Gospodarstwo demo
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: A unique integer value identifying this tag.
+        required: true
+      tags:
+      - tags
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TagRequest'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/TagRequest'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/TagRequest'
+        required: true
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Tag'
+          description: ''
+    patch:
+      operationId: households_tags_partial_update
+      parameters:
+      - in: path
+        name: household_id
+        schema:
+          type: integer
+        description: Identyfikator gospodarstwa (1 = „Wspólne mieszkanie” z `seed_demo`)
+        required: true
+        examples:
+          GospodarstwoDemo:
+            value: 1
+            summary: Gospodarstwo demo
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: A unique integer value identifying this tag.
+        required: true
+      tags:
+      - tags
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PatchedTagRequest'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/PatchedTagRequest'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/PatchedTagRequest'
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Tag'
+          description: ''
+    delete:
+      operationId: households_tags_destroy
+      summary: Dezaktywacja tagu (usunięcie logiczne)
+      parameters:
+      - in: path
+        name: household_id
+        schema:
+          type: integer
+        description: Identyfikator gospodarstwa (1 = „Wspólne mieszkanie” z `seed_demo`)
+        required: true
+        examples:
+          GospodarstwoDemo:
+            value: 1
+            summary: Gospodarstwo demo
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: A unique integer value identifying this tag.
+        required: true
+      tags:
+      - tags
+      security:
+      - jwtAuth: []
+      responses:
+        '204':
+          description: No response body
+  /api/households/{household_id}/tags/{id}/restore/:
+    post:
+      operationId: households_tags_restore_create
+      summary: Przywrócenie rekordu usuniętego logicznie
+      parameters:
+      - in: path
+        name: household_id
+        schema:
+          type: integer
+        description: Identyfikator gospodarstwa (1 = „Wspólne mieszkanie” z `seed_demo`)
+        required: true
+        examples:
+          GospodarstwoDemo:
+            value: 1
+            summary: Gospodarstwo demo
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: A unique integer value identifying this tag.
+        required: true
+      tags:
+      - tags
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Tag'
+          description: ''
+  /api/households/{household_id}/transactions/:
+    get:
+      operationId: households_transactions_list
+      summary: Lista transakcji z filtrami (okres, typ, konto, kategoria, tag, autor)
+      parameters:
+      - in: query
+        name: account
+        schema:
+          type: integer
+        description: Konto (także jako docelowe przelewu)
+      - in: query
+        name: category
+        schema:
+          type: number
+      - in: query
+        name: created_by
+        schema:
+          type: number
+      - in: query
+        name: date_from
+        schema:
+          type: string
+          format: date
+        description: Data od (włącznie)
+      - in: query
+        name: date_to
+        schema:
+          type: string
+          format: date
+        description: Data do (wyłącznie)
+      - in: path
+        name: household_id
+        schema:
+          type: integer
+        description: Identyfikator gospodarstwa (1 = „Wspólne mieszkanie” z `seed_demo`)
+        required: true
+        examples:
+          GospodarstwoDemo:
+            value: 1
+            summary: Gospodarstwo demo
+      - in: query
+        name: include_deleted
+        schema:
+          type: boolean
+        description: Uwzględnij transakcje usunięte logicznie
+      - in: query
+        name: max_amount_gr
+        schema:
+          type: integer
+      - in: query
+        name: min_amount_gr
+        schema:
+          type: integer
+      - name: ordering
+        required: false
+        in: query
+        description: Which field to use when ordering the results.
+        schema:
+          type: string
+      - name: page
+        required: false
+        in: query
+        description: A page number within the paginated result set.
+        schema:
+          type: integer
+      - name: page_size
+        required: false
+        in: query
+        description: Number of results to return per page.
+        schema:
+          type: integer
+      - in: query
+        name: recurring_rule
+        schema:
+          type: number
+      - name: search
+        required: false
+        in: query
+        description: A search term.
+        schema:
+          type: string
+      - in: query
+        name: tag
+        schema:
+          type: integer
+        description: Tag (WF.25)
+      - in: query
+        name: tx_type
+        schema:
+          type: string
+          enum:
+          - expense
+          - income
+          - transfer
+        description: |-
+          * `income` - przychód
+          * `expense` - wydatek
+          * `transfer` - przelew
+      tags:
+      - transactions
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaginatedTransactionList'
+          description: ''
+    post:
+      operationId: households_transactions_create
+      summary: 'T1: rejestracja przychodu lub wydatku (z korektą salda i ostrzeżeniem
+        o limicie)'
+      parameters:
+      - in: path
+        name: household_id
+        schema:
+          type: integer
+        description: Identyfikator gospodarstwa (1 = „Wspólne mieszkanie” z `seed_demo`)
+        required: true
+        examples:
+          GospodarstwoDemo:
+            value: 1
+            summary: Gospodarstwo demo
+      tags:
+      - transactions
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TransactionCreateRequest'
+            examples:
+              Wydatek(Jedzenie,KontoWspólne):
+                value:
+                  tx_type: expense
+                  amount_gr: 4599
+                  tx_date: '2026-11-09'
+                  category: 1
+                  account: 2
+                  description: Zakupy spożywcze
+                  tag_ids:
+                  - 1
+                summary: Wydatek (Jedzenie, Konto wspólne)
+              Przychód(Wynagrodzenie):
+                value:
+                  tx_type: income
+                  amount_gr: 250000
+                  tx_date: '2026-11-09'
+                  category: 8
+                  account: 2
+                  description: Premia
+                summary: Przychód (Wynagrodzenie)
+              BłędneDane→400:
+                value:
+                  tx_type: expense
+                  amount_gr: -5
+                  category: 8
+                  account: 2
+                summary: Błędne dane → 400
+                description: Kwota ujemna, brak daty, kategoria przychodu – zobacz
+                  format błędu
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/TransactionCreateRequest'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/TransactionCreateRequest'
+        required: true
+      security:
+      - jwtAuth: []
+      responses:
+        '201':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TransactionResult'
+          description: ''
+        '400':
+          description: 'Błąd walidacji – {error: {code, message, fields}}'
+        '401':
+          description: Brak lub nieważny token JWT
+        '403':
+          description: Brak uprawnień (np. wymagana rola administratora)
+        '404':
+          description: Zasób nie istnieje lub nie należy do Twojego gospodarstwa
+  /api/households/{household_id}/transactions/{id}/:
+    get:
+      operationId: households_transactions_retrieve
+      summary: Szczegóły transakcji
+      parameters:
+      - in: path
+        name: household_id
+        schema:
+          type: integer
+        description: Identyfikator gospodarstwa (1 = „Wspólne mieszkanie” z `seed_demo`)
+        required: true
+        examples:
+          GospodarstwoDemo:
+            value: 1
+            summary: Gospodarstwo demo
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: A unique integer value identifying this transakcja.
+        required: true
+      tags:
+      - transactions
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Transaction'
+          description: ''
+    patch:
+      operationId: households_transactions_partial_update
+      summary: 'T2: edycja transakcji (cofnięcie starego wpływu, zastosowanie nowego)'
+      parameters:
+      - in: path
+        name: household_id
+        schema:
+          type: integer
+        description: Identyfikator gospodarstwa (1 = „Wspólne mieszkanie” z `seed_demo`)
+        required: true
+        examples:
+          GospodarstwoDemo:
+            value: 1
+            summary: Gospodarstwo demo
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: A unique integer value identifying this transakcja.
+        required: true
+      tags:
+      - transactions
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PatchedTransactionUpdateRequest'
+            examples:
+              ZmianaKwotyIKonta:
+                value:
+                  amount_gr: 5999
+                  account: 3
+                summary: Zmiana kwoty i konta
+              ZmianaTypu→400:
+                value:
+                  tx_type: income
+                summary: Zmiana typu → 400
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/PatchedTransactionUpdateRequest'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/PatchedTransactionUpdateRequest'
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TransactionResult'
+          description: ''
+        '400':
+          description: 'Błąd walidacji – {error: {code, message, fields}}'
+        '401':
+          description: Brak lub nieważny token JWT
+        '403':
+          description: Brak uprawnień (np. wymagana rola administratora)
+        '404':
+          description: Zasób nie istnieje lub nie należy do Twojego gospodarstwa
+    delete:
+      operationId: households_transactions_destroy
+      summary: 'T3: usunięcie logiczne transakcji i cofnięcie wpływu na saldo'
+      parameters:
+      - in: path
+        name: household_id
+        schema:
+          type: integer
+        description: Identyfikator gospodarstwa (1 = „Wspólne mieszkanie” z `seed_demo`)
+        required: true
+        examples:
+          GospodarstwoDemo:
+            value: 1
+            summary: Gospodarstwo demo
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: A unique integer value identifying this transakcja.
+        required: true
+      tags:
+      - transactions
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TransactionResult'
+          description: ''
+        '400':
+          description: 'Błąd walidacji – {error: {code, message, fields}}'
+        '401':
+          description: Brak lub nieważny token JWT
+        '403':
+          description: Brak uprawnień (np. wymagana rola administratora)
+        '404':
+          description: Zasób nie istnieje lub nie należy do Twojego gospodarstwa
+  /api/households/{household_id}/transactions/{id}/restore/:
+    post:
+      operationId: households_transactions_restore_create
+      summary: Przywrócenie transakcji usuniętej logicznie (ponowne zastosowanie wpływu)
+      parameters:
+      - in: path
+        name: household_id
+        schema:
+          type: integer
+        description: Identyfikator gospodarstwa (1 = „Wspólne mieszkanie” z `seed_demo`)
+        required: true
+        examples:
+          GospodarstwoDemo:
+            value: 1
+            summary: Gospodarstwo demo
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: A unique integer value identifying this transakcja.
+        required: true
+      tags:
+      - transactions
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TransactionResult'
+          description: ''
+        '400':
+          description: 'Błąd walidacji – {error: {code, message, fields}}'
+        '401':
+          description: Brak lub nieważny token JWT
+        '403':
+          description: Brak uprawnień (np. wymagana rola administratora)
+        '404':
+          description: Zasób nie istnieje lub nie należy do Twojego gospodarstwa
+  /api/households/{household_id}/transactions/export/:
+    get:
+      operationId: households_transactions_export_retrieve
+      summary: 'Q6: eksport transakcji z tagami do CSV (WF.26)'
+      parameters:
+      - in: query
+        name: account
+        schema:
+          type: integer
+      - in: query
+        name: date_from
+        schema:
+          type: string
+          format: date
+        required: true
+      - in: query
+        name: date_to
+        schema:
+          type: string
+          format: date
+        required: true
+      - in: query
+        name: format
+        schema:
+          enum:
+          - csv
+          - json
+          type: string
+          default: csv
+          minLength: 1
+        description: |-
+          * `csv` - csv
+          * `json` - json
+      - in: path
+        name: household_id
+        schema:
+          type: integer
+        description: Identyfikator gospodarstwa (1 = „Wspólne mieszkanie” z `seed_demo`)
+        required: true
+        examples:
+          GospodarstwoDemo:
+            value: 1
+            summary: Gospodarstwo demo
+      - in: query
+        name: tag
+        schema:
+          type: integer
+      - in: query
+        name: tx_type
+        schema:
+          enum:
+          - income
+          - expense
+          - transfer
+          type: string
+          minLength: 1
+        description: |-
+          * `income` - income
+          * `expense` - expense
+          * `transfer` - transfer
+      - in: query
+        name: user
+        schema:
+          type: integer
+      tags:
+      - transactions
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            text/csv:
+              schema:
+                type: string
+          description: ''
+  /api/households/{household_id}/transactions/transfer/:
+    post:
+      operationId: households_transactions_transfer_create
+      summary: 'T4: przelew między własnymi kontami'
+      parameters:
+      - in: path
+        name: household_id
+        schema:
+          type: integer
+        description: Identyfikator gospodarstwa (1 = „Wspólne mieszkanie” z `seed_demo`)
+        required: true
+        examples:
+          GospodarstwoDemo:
+            value: 1
+            summary: Gospodarstwo demo
+      tags:
+      - transactions
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TransferRequest'
+            examples:
+              KontoWspólne→Oszczędności:
+                value:
+                  account: 2
+                  target_account: 4
+                  amount_gr: 30000
+                  tx_date: '2026-11-09'
+                  description: Odkładanie
+                summary: Konto wspólne → Oszczędności
+              ToSamoKonto→400:
+                value:
+                  account: 2
+                  target_account: 2
+                  amount_gr: 100
+                  tx_date: '2026-11-09'
+                summary: To samo konto → 400
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/TransferRequest'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/TransferRequest'
+        required: true
+      security:
+      - jwtAuth: []
+      responses:
+        '201':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TransactionResult'
+          description: ''
+        '400':
+          description: 'Błąd walidacji – {error: {code, message, fields}}'
+        '401':
+          description: Brak lub nieważny token JWT
+        '403':
+          description: Brak uprawnień (np. wymagana rola administratora)
+        '404':
+          description: Zasób nie istnieje lub nie należy do Twojego gospodarstwa
+  /api/households/{id}/:
+    get:
+      operationId: households_retrieve
+      summary: Szczegóły gospodarstwa
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: A unique integer value identifying this gospodarstwo.
+        required: true
+      tags:
+      - households
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Household'
+          description: ''
+    patch:
+      operationId: households_partial_update
+      summary: Zmiana nazwy / waluty (administrator)
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: A unique integer value identifying this gospodarstwo.
+        required: true
+      tags:
+      - households
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PatchedHouseholdRequest'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/PatchedHouseholdRequest'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/PatchedHouseholdRequest'
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Household'
+          description: ''
+    delete:
+      operationId: households_destroy
+      summary: Dezaktywacja gospodarstwa (administrator, usunięcie logiczne)
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: A unique integer value identifying this gospodarstwo.
+        required: true
+      tags:
+      - households
+      security:
+      - jwtAuth: []
+      responses:
+        '204':
+          description: No response body
+  /api/invitations/:
+    get:
+      operationId: invitations_list
+      summary: Moje oczekujące zaproszenia
+      parameters:
+      - name: ordering
+        required: false
+        in: query
+        description: Which field to use when ordering the results.
+        schema:
+          type: string
+      - name: search
+        required: false
+        in: query
+        description: A search term.
+        schema:
+          type: string
+      tags:
+      - households
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Invitation'
+          description: ''
+  /api/invitations/{id}/accept/:
+    post:
+      operationId: invitations_accept_create
+      summary: 'T5: akceptacja zaproszenia'
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: A unique integer value identifying this członkostwo.
+        required: true
+      tags:
+      - households
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Member'
+          description: ''
+        '400':
+          description: 'Błąd walidacji – {error: {code, message, fields}}'
+        '401':
+          description: Brak lub nieważny token JWT
+        '403':
+          description: Brak uprawnień (np. wymagana rola administratora)
+        '404':
+          description: Zasób nie istnieje lub nie należy do Twojego gospodarstwa
+  /api/invitations/{id}/decline/:
+    post:
+      operationId: invitations_decline_create
+      summary: Odrzucenie zaproszenia
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: A unique integer value identifying this członkostwo.
+        required: true
+      tags:
+      - households
+      security:
+      - jwtAuth: []
+      responses:
+        '204':
+          description: No response body
+        '400':
+          description: 'Błąd walidacji – {error: {code, message, fields}}'
+        '401':
+          description: Brak lub nieważny token JWT
+        '403':
+          description: Brak uprawnień (np. wymagana rola administratora)
+        '404':
+          description: Zasób nie istnieje lub nie należy do Twojego gospodarstwa
+components:
+  schemas:
+    Account:
+      type: object
+      properties:
+        id:
+          type: integer
+          readOnly: true
+        name:
+          type: string
+          maxLength: 80
+        account_type:
+          $ref: '#/components/schemas/AccountTypeEnum'
+        initial_balance_gr:
+          type: integer
+          maximum: 1000000000000
+          minimum: -1000000000000
+          format: int64
+        balance_gr:
+          type: integer
+          readOnly: true
+        balance:
+          type: string
+          readOnly: true
+          description: Saldo w złotych (tylko do odczytu)
+        is_active:
+          type: boolean
+          readOnly: true
+        created_at:
+          type: string
+          format: date-time
+          readOnly: true
+        updated_at:
+          type: string
+          format: date-time
+          readOnly: true
+      required:
+      - account_type
+      - balance
+      - balance_gr
+      - created_at
+      - id
+      - is_active
+      - name
+      - updated_at
+    AccountRequest:
+      type: object
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 80
+        account_type:
+          $ref: '#/components/schemas/AccountTypeEnum'
+        initial_balance_gr:
+          type: integer
+          maximum: 1000000000000
+          minimum: -1000000000000
+          format: int64
+      required:
+      - account_type
+      - name
+    AccountTypeEnum:
+      enum:
+      - cash
+      - bank
+      - savings
+      type: string
+      description: |-
+        * `cash` - gotówka
+        * `bank` - rachunek bankowy
+        * `savings` - oszczędności
+    Balance:
+      type: object
+      properties:
+        account_id:
+          type: integer
+        name:
+          type: string
+        balance_gr:
+          type: integer
+      required:
+      - account_id
+      - balance_gr
+      - name
+    BalanceCheck:
+      type: object
+      properties:
+        account_id:
+          type: integer
+        name:
+          type: string
+        stored_balance_gr:
+          type: integer
+        computed_balance_gr:
+          type: integer
+        difference_gr:
+          type: integer
+        is_consistent:
+          type: boolean
+      required:
+      - account_id
+      - computed_balance_gr
+      - difference_gr
+      - is_consistent
+      - name
+      - stored_balance_gr
+    BudgetAlerts:
+      type: object
+      properties:
+        category_id:
+          type: integer
+        category_name:
+          type: string
+        limit_id:
+          type: integer
+        limit_gr:
+          type: integer
+        warning_pct:
+          type: integer
+        spent_gr:
+          type: integer
+        remaining_gr:
+          type: integer
+        usage_pct:
+          type: number
+          format: double
+        status:
+          type: string
+      required:
+      - category_id
+      - category_name
+      - limit_gr
+      - limit_id
+      - remaining_gr
+      - spent_gr
+      - status
+      - usage_pct
+      - warning_pct
+    BudgetUsage:
+      type: object
+      properties:
+        limit_id:
+          type: integer
+        category_id:
+          type: integer
+        category_name:
+          type: string
+        month:
+          type: string
+          format: date
+        limit_gr:
+          type: integer
+        warning_pct:
+          type: integer
+        spent_gr:
+          type: integer
+        remaining_gr:
+          type: integer
+        usage_pct:
+          type: number
+          format: double
+        status:
+          $ref: '#/components/schemas/BudgetUsageStatusEnum'
+      required:
+      - category_id
+      - category_name
+      - limit_gr
+      - limit_id
+      - month
+      - remaining_gr
+      - spent_gr
+      - status
+      - usage_pct
+      - warning_pct
+    BudgetUsageStatusEnum:
+      enum:
+      - ok
+      - warning
+      - exceeded
+      type: string
+      description: |-
+        * `ok` - ok
+        * `warning` - warning
+        * `exceeded` - exceeded
+    BudgetWarning:
+      type: object
+      properties:
+        status:
+          $ref: '#/components/schemas/BudgetWarningStatusEnum'
+        message:
+          type: string
+        category_id:
+          type: integer
+        category_name:
+          type: string
+        month:
+          type: string
+        limit_gr:
+          type: integer
+        spent_gr:
+          type: integer
+        remaining_gr:
+          type: integer
+        usage_pct:
+          type: number
+          format: double
+        warning_pct:
+          type: integer
+      required:
+      - category_id
+      - category_name
+      - limit_gr
+      - message
+      - month
+      - remaining_gr
+      - spent_gr
+      - status
+      - usage_pct
+      - warning_pct
+    BudgetWarningStatusEnum:
+      enum:
+      - warning
+      - exceeded
+      type: string
+      description: |-
+        * `warning` - warning
+        * `exceeded` - exceeded
+    Category:
+      type: object
+      properties:
+        id:
+          type: integer
+          readOnly: true
+        name:
+          type: string
+          maxLength: 60
+        category_type:
+          $ref: '#/components/schemas/IncomeExpenseEnum'
+        is_active:
+          type: boolean
+          readOnly: true
+        created_at:
+          type: string
+          format: date-time
+          readOnly: true
+        updated_at:
+          type: string
+          format: date-time
+          readOnly: true
+      required:
+      - category_type
+      - created_at
+      - id
+      - is_active
+      - name
+      - updated_at
+    CategoryRequest:
+      type: object
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 60
+        category_type:
+          $ref: '#/components/schemas/IncomeExpenseEnum'
+      required:
+      - category_type
+      - name
+    CategoryTotals:
+      type: object
+      properties:
+        category_id:
+          type: integer
+        category_name:
+          type: string
+        tx_count:
+          type: integer
+        total_gr:
+          type: integer
+        avg_gr:
+          type: integer
+        share_pct:
+          type: number
+          format: double
+      required:
+      - avg_gr
+      - category_id
+      - category_name
+      - share_pct
+      - total_gr
+      - tx_count
+    ContributionResult:
+      type: object
+      properties:
+        contribution:
+          $ref: '#/components/schemas/GoalContribution'
+        goal:
+          $ref: '#/components/schemas/SavingsGoal'
+      required:
+      - contribution
+      - goal
+    FrequencyEnum:
+      enum:
+      - weekly
+      - monthly
+      - yearly
+      type: string
+      description: |-
+        * `weekly` - co tydzień
+        * `monthly` - co miesiąc
+        * `yearly` - co rok
+    GenerationResult:
+      type: object
+      properties:
+        rules_processed:
+          type: integer
+        created:
+          type: integer
+        skipped:
+          type: integer
+        rules_finished:
+          type: integer
+        errors:
+          type: array
+          items:
+            type: object
+            additionalProperties: {}
+      required:
+      - created
+      - errors
+      - rules_finished
+      - rules_processed
+      - skipped
+    GoalContribution:
+      type: object
+      properties:
+        id:
+          type: integer
+          readOnly: true
+        amount_gr:
+          type: integer
+          maximum: 1000000000000
+          minimum: 1
+          format: int64
+          description: Kwota w groszach (liczba całkowita > 0), np. 12345 = 123,45
+            zł
+        contributed_on:
+          type: string
+          format: date
+        note:
+          type: string
+          maxLength: 255
+        user:
+          allOf:
+          - $ref: '#/components/schemas/UserBrief'
+          readOnly: true
+        is_active:
+          type: boolean
+          readOnly: true
+        created_at:
+          type: string
+          format: date-time
+          readOnly: true
+      required:
+      - amount_gr
+      - contributed_on
+      - created_at
+      - id
+      - is_active
+      - user
+    GoalContributionRequest:
+      type: object
+      properties:
+        amount_gr:
+          type: integer
+          maximum: 1000000000000
+          minimum: 1
+          format: int64
+          description: Kwota w groszach (liczba całkowita > 0), np. 12345 = 123,45
+            zł
+        contributed_on:
+          type: string
+          format: date
+        note:
+          type: string
+          maxLength: 255
+      required:
+      - amount_gr
+      - contributed_on
+    GoalProgress:
+      type: object
+      properties:
+        goal_id:
+          type: integer
+        name:
+          type: string
+        target_gr:
+          type: integer
+        deadline:
+          type: string
+          format: date
+        status:
+          type: string
+        saved_gr:
+          type: integer
+        missing_gr:
+          type: integer
+        progress_pct:
+          type: number
+          format: double
+      required:
+      - deadline
+      - goal_id
+      - missing_gr
+      - name
+      - progress_pct
+      - saved_gr
+      - status
+      - target_gr
+    Household:
+      type: object
+      properties:
+        id:
+          type: integer
+          readOnly: true
+        name:
+          type: string
+          maxLength: 100
+        currency_code:
+          type: string
+          maxLength: 3
+        my_role:
+          type: string
+          nullable: true
+          readOnly: true
+        members_count:
+          type: integer
+          readOnly: true
+        created_at:
+          type: string
+          format: date-time
+          readOnly: true
+        updated_at:
+          type: string
+          format: date-time
+          readOnly: true
+      required:
+      - created_at
+      - id
+      - members_count
+      - my_role
+      - name
+      - updated_at
+    HouseholdRequest:
+      type: object
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 100
+        currency_code:
+          type: string
+          minLength: 1
+          maxLength: 3
+        with_default_categories:
+          type: boolean
+          writeOnly: true
+          default: true
+      required:
+      - name
+    IncomeExpenseEnum:
+      enum:
+      - income
+      - expense
+      type: string
+      description: |-
+        * `income` - przychód
+        * `expense` - wydatek
+    Invitation:
+      type: object
+      properties:
+        id:
+          type: integer
+          readOnly: true
+        household:
+          allOf:
+          - $ref: '#/components/schemas/Ref'
+          readOnly: true
+        invited_by:
+          type: string
+          readOnly: true
+        created_at:
+          type: string
+          format: date-time
+          readOnly: true
+      required:
+      - created_at
+      - household
+      - id
+      - invited_by
+    InviteRequest:
+      type: object
+      properties:
+        identifier:
+          type: string
+          minLength: 1
+          description: Login lub adres e-mail zapraszanego użytkownika
+          maxLength: 254
+      required:
+      - identifier
+    Me:
+      type: object
+      properties:
+        id:
+          type: integer
+          readOnly: true
+        username:
+          type: string
+          readOnly: true
+          title: Nazwa użytkownika
+          description: Wymagana. 150 lub mniej znaków. Jedynie litery, cyfry i @/./+/-/_.
+        email:
+          type: string
+          format: email
+          title: Adres e-mail
+          maxLength: 254
+        first_name:
+          type: string
+          title: Imię
+          maxLength: 150
+        last_name:
+          type: string
+          title: Nazwisko
+          maxLength: 150
+        profile:
+          $ref: '#/components/schemas/Profile'
+        date_joined:
+          type: string
+          format: date-time
+          readOnly: true
+          title: Data dołączenia
+        last_login:
+          type: string
+          format: date-time
+          readOnly: true
+          nullable: true
+          title: Ostatnie logowanie
+      required:
+      - date_joined
+      - email
+      - id
+      - last_login
+      - profile
+      - username
+    Member:
+      type: object
+      properties:
+        id:
+          type: integer
+          readOnly: true
+        user:
+          allOf:
+          - $ref: '#/components/schemas/UserBrief'
+          readOnly: true
+        email:
+          type: string
+          format: email
+          readOnly: true
+        role:
+          allOf:
+          - $ref: '#/components/schemas/RoleEnum'
+          readOnly: true
+        status:
+          allOf:
+          - $ref: '#/components/schemas/MemberStatusEnum'
+          readOnly: true
+        invited_by:
+          type: string
+          readOnly: true
+        joined_at:
+          type: string
+          format: date-time
+          readOnly: true
+          nullable: true
+        created_at:
+          type: string
+          format: date-time
+          readOnly: true
+      required:
+      - created_at
+      - email
+      - id
+      - invited_by
+      - joined_at
+      - role
+      - status
+      - user
+    MemberStatusEnum:
+      enum:
+      - invited
+      - active
+      type: string
+      description: |-
+        * `invited` - zaproszony
+        * `active` - aktywny
+    MonthlyLimit:
+      type: object
+      properties:
+        id:
+          type: integer
+          readOnly: true
+        category:
+          type: integer
+        category_name:
+          type: string
+          readOnly: true
+        month:
+          type: string
+          pattern: ^\d{4}-\d{2}$
+          example: 2026-11
+        limit_gr:
+          type: integer
+          maximum: 1000000000000
+          minimum: 1
+          format: int64
+          description: Kwota w groszach (liczba całkowita > 0), np. 12345 = 123,45
+            zł
+        warning_pct:
+          type: integer
+          maximum: 100
+          minimum: 1
+          default: 80
+        is_active:
+          type: boolean
+          readOnly: true
+        created_at:
+          type: string
+          format: date-time
+          readOnly: true
+        updated_at:
+          type: string
+          format: date-time
+          readOnly: true
+      required:
+      - category
+      - category_name
+      - created_at
+      - id
+      - is_active
+      - limit_gr
+      - month
+      - updated_at
+    MonthlyLimitRequest:
+      type: object
+      properties:
+        category:
+          type: integer
+        month:
+          type: string
+          pattern: ^\d{4}-\d{2}$
+          example: 2026-11
+        limit_gr:
+          type: integer
+          maximum: 1000000000000
+          minimum: 1
+          format: int64
+          description: Kwota w groszach (liczba całkowita > 0), np. 12345 = 123,45
+            zł
+        warning_pct:
+          type: integer
+          maximum: 100
+          minimum: 1
+          default: 80
+      required:
+      - category
+      - limit_gr
+      - month
+    MonthlyTrend:
+      type: object
+      properties:
+        month:
+          type: string
+        total_gr:
+          type: integer
+        tx_count:
+          type: integer
+        prev_total_gr:
+          type: integer
+          nullable: true
+        diff_gr:
+          type: integer
+          nullable: true
+        change_pct:
+          type: number
+          format: double
+          nullable: true
+      required:
+      - change_pct
+      - diff_gr
+      - month
+      - prev_total_gr
+      - total_gr
+      - tx_count
+    PaginatedAccountList:
+      type: object
+      required:
+      - count
+      - results
+      properties:
+        count:
+          type: integer
+          example: 123
+        next:
+          type: string
+          nullable: true
+          format: uri
+          example: http://api.example.org/accounts/?page=4
+        previous:
+          type: string
+          nullable: true
+          format: uri
+          example: http://api.example.org/accounts/?page=2
+        results:
+          type: array
+          items:
+            $ref: '#/components/schemas/Account'
+    PaginatedHouseholdList:
+      type: object
+      required:
+      - count
+      - results
+      properties:
+        count:
+          type: integer
+          example: 123
+        next:
+          type: string
+          nullable: true
+          format: uri
+          example: http://api.example.org/accounts/?page=4
+        previous:
+          type: string
+          nullable: true
+          format: uri
+          example: http://api.example.org/accounts/?page=2
+        results:
+          type: array
+          items:
+            $ref: '#/components/schemas/Household'
+    PaginatedMonthlyLimitList:
+      type: object
+      required:
+      - count
+      - results
+      properties:
+        count:
+          type: integer
+          example: 123
+        next:
+          type: string
+          nullable: true
+          format: uri
+          example: http://api.example.org/accounts/?page=4
+        previous:
+          type: string
+          nullable: true
+          format: uri
+          example: http://api.example.org/accounts/?page=2
+        results:
+          type: array
+          items:
+            $ref: '#/components/schemas/MonthlyLimit'
+    PaginatedRecurringRuleList:
+      type: object
+      required:
+      - count
+      - results
+      properties:
+        count:
+          type: integer
+          example: 123
+        next:
+          type: string
+          nullable: true
+          format: uri
+          example: http://api.example.org/accounts/?page=4
+        previous:
+          type: string
+          nullable: true
+          format: uri
+          example: http://api.example.org/accounts/?page=2
+        results:
+          type: array
+          items:
+            $ref: '#/components/schemas/RecurringRule'
+    PaginatedSavingsGoalList:
+      type: object
+      required:
+      - count
+      - results
+      properties:
+        count:
+          type: integer
+          example: 123
+        next:
+          type: string
+          nullable: true
+          format: uri
+          example: http://api.example.org/accounts/?page=4
+        previous:
+          type: string
+          nullable: true
+          format: uri
+          example: http://api.example.org/accounts/?page=2
+        results:
+          type: array
+          items:
+            $ref: '#/components/schemas/SavingsGoal'
+    PaginatedTransactionList:
+      type: object
+      required:
+      - count
+      - results
+      properties:
+        count:
+          type: integer
+          example: 123
+        next:
+          type: string
+          nullable: true
+          format: uri
+          example: http://api.example.org/accounts/?page=4
+        previous:
+          type: string
+          nullable: true
+          format: uri
+          example: http://api.example.org/accounts/?page=2
+        results:
+          type: array
+          items:
+            $ref: '#/components/schemas/Transaction'
+    PatchedAccountRequest:
+      type: object
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 80
+        account_type:
+          $ref: '#/components/schemas/AccountTypeEnum'
+        initial_balance_gr:
+          type: integer
+          maximum: 1000000000000
+          minimum: -1000000000000
+          format: int64
+    PatchedCategoryRequest:
+      type: object
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 60
+        category_type:
+          $ref: '#/components/schemas/IncomeExpenseEnum'
+    PatchedHouseholdRequest:
+      type: object
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 100
+        currency_code:
+          type: string
+          minLength: 1
+          maxLength: 3
+        with_default_categories:
+          type: boolean
+          writeOnly: true
+          default: true
+    PatchedMeRequest:
+      type: object
+      properties:
+        email:
+          type: string
+          format: email
+          minLength: 1
+          title: Adres e-mail
+          maxLength: 254
+        first_name:
+          type: string
+          title: Imię
+          maxLength: 150
+        last_name:
+          type: string
+          title: Nazwisko
+          maxLength: 150
+        profile:
+          $ref: '#/components/schemas/ProfileRequest'
+    PatchedMonthlyLimitUpdateRequest:
+      type: object
+      properties:
+        limit_gr:
+          type: integer
+          maximum: 1000000000000
+          minimum: 1
+          format: int64
+          description: Kwota w groszach (liczba całkowita > 0), np. 12345 = 123,45
+            zł
+        warning_pct:
+          type: integer
+          maximum: 100
+          minimum: 1
+    PatchedRecurringRuleRequest:
+      type: object
+      properties:
+        account:
+          type: integer
+        category:
+          type: integer
+        amount_gr:
+          type: integer
+          maximum: 1000000000000
+          minimum: 1
+          format: int64
+          description: Kwota w groszach (liczba całkowita > 0), np. 12345 = 123,45
+            zł
+        description:
+          type: string
+          maxLength: 255
+        frequency:
+          $ref: '#/components/schemas/FrequencyEnum'
+        day_of_month:
+          type: integer
+          maximum: 31
+          minimum: 1
+          nullable: true
+        start_date:
+          type: string
+          format: date
+        end_date:
+          type: string
+          format: date
+          nullable: true
+    PatchedRoleRequest:
+      type: object
+      properties:
+        role:
+          $ref: '#/components/schemas/RoleEnum'
+    PatchedSavingsGoalRequest:
+      type: object
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 100
+        target_gr:
+          type: integer
+          maximum: 1000000000000
+          minimum: 1
+          format: int64
+          description: Kwota w groszach (liczba całkowita > 0), np. 12345 = 123,45
+            zł
+        deadline:
+          type: string
+          format: date
+    PatchedTagRequest:
+      type: object
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 40
+    PatchedTransactionUpdateRequest:
+      type: object
+      description: T2 – edycja (wszystkie pola opcjonalne; zmiana typu jest odrzucana).
+      properties:
+        tag_ids:
+          type: array
+          items:
+            type: integer
+        tx_type:
+          type: string
+          minLength: 1
+          description: Nie można zmienić – pole tylko do kontroli
+        amount_gr:
+          type: integer
+          maximum: 1000000000000
+          minimum: 1
+          format: int64
+          description: Kwota w groszach (liczba całkowita > 0), np. 12345 = 123,45
+            zł
+        tx_date:
+          type: string
+          format: date
+        category:
+          type: integer
+          nullable: true
+        account:
+          type: integer
+        target_account:
+          type: integer
+          nullable: true
+        description:
+          type: string
+          maxLength: 255
+    PeriodBalance:
+      type: object
+      properties:
+        income_gr:
+          type: integer
+        expense_gr:
+          type: integer
+        balance_gr:
+          type: integer
+        tx_count:
+          type: integer
+      required:
+      - balance_gr
+      - expense_gr
+      - income_gr
+      - tx_count
+    Profile:
+      type: object
+      properties:
+        display_name:
+          type: string
+          maxLength: 80
+        language:
+          type: string
+          maxLength: 5
+        default_household:
+          type: integer
+          nullable: true
+      required:
+      - display_name
+    ProfileRequest:
+      type: object
+      properties:
+        display_name:
+          type: string
+          minLength: 1
+          maxLength: 80
+        language:
+          type: string
+          minLength: 1
+          maxLength: 5
+        default_household:
+          type: integer
+          nullable: true
+      required:
+      - display_name
+    RecurringRule:
+      type: object
+      properties:
+        id:
+          type: integer
+          readOnly: true
+        account:
+          type: integer
+        account_name:
+          type: string
+          readOnly: true
+        category:
+          type: integer
+        category_name:
+          type: string
+          readOnly: true
+        tx_type:
+          type: string
+          readOnly: true
+        amount_gr:
+          type: integer
+          maximum: 1000000000000
+          minimum: 1
+          format: int64
+          description: Kwota w groszach (liczba całkowita > 0), np. 12345 = 123,45
+            zł
+        description:
+          type: string
+          maxLength: 255
+        frequency:
+          $ref: '#/components/schemas/FrequencyEnum'
+        day_of_month:
+          type: integer
+          maximum: 31
+          minimum: 1
+          nullable: true
+        start_date:
+          type: string
+          format: date
+        end_date:
+          type: string
+          format: date
+          nullable: true
+        next_run_date:
+          type: string
+          format: date
+          readOnly: true
+        status:
+          allOf:
+          - $ref: '#/components/schemas/RecurringRuleStatusEnum'
+          readOnly: true
+        is_active:
+          type: boolean
+          readOnly: true
+        generated_count:
+          type: integer
+          readOnly: true
+        created_at:
+          type: string
+          format: date-time
+          readOnly: true
+        updated_at:
+          type: string
+          format: date-time
+          readOnly: true
+      required:
+      - account
+      - account_name
+      - amount_gr
+      - category
+      - category_name
+      - created_at
+      - frequency
+      - generated_count
+      - id
+      - is_active
+      - next_run_date
+      - start_date
+      - status
+      - tx_type
+      - updated_at
+    RecurringRuleRequest:
+      type: object
+      properties:
+        account:
+          type: integer
+        category:
+          type: integer
+        amount_gr:
+          type: integer
+          maximum: 1000000000000
+          minimum: 1
+          format: int64
+          description: Kwota w groszach (liczba całkowita > 0), np. 12345 = 123,45
+            zł
+        description:
+          type: string
+          maxLength: 255
+        frequency:
+          $ref: '#/components/schemas/FrequencyEnum'
+        day_of_month:
+          type: integer
+          maximum: 31
+          minimum: 1
+          nullable: true
+        start_date:
+          type: string
+          format: date
+        end_date:
+          type: string
+          format: date
+          nullable: true
+      required:
+      - account
+      - amount_gr
+      - category
+      - frequency
+      - start_date
+    RecurringRuleStatusEnum:
+      enum:
+      - active
+      - paused
+      type: string
+      description: |-
+        * `active` - aktywna
+        * `paused` - wstrzymana
+    Ref:
+      type: object
+      properties:
+        id:
+          type: integer
+        name:
+          type: string
+      required:
+      - id
+      - name
+    RegisterRequest:
+      type: object
+      properties:
+        username:
+          type: string
+          minLength: 1
+          pattern: ^[\w.@+-]{3,150}$
+        email:
+          type: string
+          format: email
+          minLength: 1
+        password:
+          type: string
+          writeOnly: true
+          minLength: 8
+        first_name:
+          type: string
+          default: ''
+          maxLength: 150
+        last_name:
+          type: string
+          default: ''
+          maxLength: 150
+        display_name:
+          type: string
+          default: ''
+          maxLength: 80
+      required:
+      - email
+      - password
+      - username
+    RoleEnum:
+      enum:
+      - admin
+      - member
+      type: string
+      description: |-
+        * `admin` - administrator
+        * `member` - członek
+    SavingsGoal:
+      type: object
+      properties:
+        id:
+          type: integer
+          readOnly: true
+        name:
+          type: string
+          maxLength: 100
+        target_gr:
+          type: integer
+          maximum: 1000000000000
+          minimum: 1
+          format: int64
+          description: Kwota w groszach (liczba całkowita > 0), np. 12345 = 123,45
+            zł
+        deadline:
+          type: string
+          format: date
+        status:
+          allOf:
+          - $ref: '#/components/schemas/SavingsGoalStatusEnum'
+          readOnly: true
+        achieved_at:
+          type: string
+          format: date-time
+          readOnly: true
+          nullable: true
+        saved_gr:
+          type: integer
+          readOnly: true
+          default: 0
+        missing_gr:
+          type: integer
+          readOnly: true
+        progress_pct:
+          type: number
+          format: double
+          readOnly: true
+        is_active:
+          type: boolean
+          readOnly: true
+        created_at:
+          type: string
+          format: date-time
+          readOnly: true
+        updated_at:
+          type: string
+          format: date-time
+          readOnly: true
+      required:
+      - achieved_at
+      - created_at
+      - deadline
+      - id
+      - is_active
+      - missing_gr
+      - name
+      - progress_pct
+      - saved_gr
+      - status
+      - target_gr
+      - updated_at
+    SavingsGoalRequest:
+      type: object
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 100
+        target_gr:
+          type: integer
+          maximum: 1000000000000
+          minimum: 1
+          format: int64
+          description: Kwota w groszach (liczba całkowita > 0), np. 12345 = 123,45
+            zł
+        deadline:
+          type: string
+          format: date
+      required:
+      - deadline
+      - name
+      - target_gr
+    SavingsGoalStatusEnum:
+      enum:
+      - in_progress
+      - achieved
+      - cancelled
+      type: string
+      description: |-
+        * `in_progress` - w toku
+        * `achieved` - zrealizowany
+        * `cancelled` - anulowany
+    Tag:
+      type: object
+      properties:
+        id:
+          type: integer
+          readOnly: true
+        name:
+          type: string
+          maxLength: 40
+        is_active:
+          type: boolean
+          readOnly: true
+        created_at:
+          type: string
+          format: date-time
+          readOnly: true
+        updated_at:
+          type: string
+          format: date-time
+          readOnly: true
+      required:
+      - created_at
+      - id
+      - is_active
+      - name
+      - updated_at
+    TagRequest:
+      type: object
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 40
+      required:
+      - name
+    TokenObtainPair:
+      type: object
+      properties:
+        access:
+          type: string
+          readOnly: true
+        refresh:
+          type: string
+          readOnly: true
+      required:
+      - access
+      - refresh
+    TokenObtainPairRequest:
+      type: object
+      properties:
+        username:
+          type: string
+          writeOnly: true
+          minLength: 1
+        password:
+          type: string
+          writeOnly: true
+          minLength: 1
+      required:
+      - password
+      - username
+    TokenRefresh:
+      type: object
+      properties:
+        access:
+          type: string
+          readOnly: true
+      required:
+      - access
+    TokenRefreshRequest:
+      type: object
+      properties:
+        refresh:
+          type: string
+          writeOnly: true
+          minLength: 1
+      required:
+      - refresh
+    Transaction:
+      type: object
+      description: Reprezentacja transakcji w odpowiedziach.
+      properties:
+        id:
+          type: integer
+          readOnly: true
+        tx_type:
+          allOf:
+          - $ref: '#/components/schemas/TransactionTypeEnum'
+          readOnly: true
+        amount_gr:
+          type: integer
+          readOnly: true
+        amount:
+          type: string
+          readOnly: true
+        tx_date:
+          type: string
+          format: date
+          readOnly: true
+        description:
+          type: string
+          readOnly: true
+        account:
+          allOf:
+          - $ref: '#/components/schemas/Ref'
+          readOnly: true
+        target_account:
+          allOf:
+          - $ref: '#/components/schemas/Ref'
+          readOnly: true
+          nullable: true
+        category:
+          allOf:
+          - $ref: '#/components/schemas/Ref'
+          readOnly: true
+          nullable: true
+        tags:
+          type: array
+          items:
+            $ref: '#/components/schemas/Ref'
+          readOnly: true
+        created_by:
+          allOf:
+          - $ref: '#/components/schemas/UserBrief'
+          readOnly: true
+        recurring_rule:
+          type: integer
+          readOnly: true
+          nullable: true
+        is_active:
+          type: boolean
+          readOnly: true
+        created_at:
+          type: string
+          format: date-time
+          readOnly: true
+        updated_at:
+          type: string
+          format: date-time
+          readOnly: true
+      required:
+      - account
+      - amount
+      - amount_gr
+      - category
+      - created_at
+      - created_by
+      - description
+      - id
+      - is_active
+      - recurring_rule
+      - tags
+      - target_account
+      - tx_date
+      - tx_type
+      - updated_at
+    TransactionCreateRequest:
+      type: object
+      description: 'T1 – dane wejściowe przychodu/wydatku (WNF.01: 5 pól obowiązkowych).'
+      properties:
+        tag_ids:
+          type: array
+          items:
+            type: integer
+        tx_type:
+          $ref: '#/components/schemas/IncomeExpenseEnum'
+        amount_gr:
+          type: integer
+          maximum: 1000000000000
+          minimum: 1
+          format: int64
+          description: Kwota w groszach (liczba całkowita > 0), np. 12345 = 123,45
+            zł
+        tx_date:
+          type: string
+          format: date
+        category:
+          type: integer
+        account:
+          type: integer
+        description:
+          type: string
+          default: ''
+          maxLength: 255
+      required:
+      - account
+      - amount_gr
+      - category
+      - tx_date
+      - tx_type
+    TransactionResult:
+      type: object
+      description: 'Odpowiedź operacji T1–T4: transakcja, nowe salda kont i ewentualne
+        ostrzeżenie o limicie.'
+      properties:
+        transaction:
+          $ref: '#/components/schemas/Transaction'
+        balances:
+          type: array
+          items:
+            $ref: '#/components/schemas/Balance'
+        budget_warning:
+          allOf:
+          - $ref: '#/components/schemas/BudgetWarning'
+          nullable: true
+      required:
+      - balances
+      - budget_warning
+      - transaction
+    TransactionTypeEnum:
+      enum:
+      - income
+      - expense
+      - transfer
+      type: string
+      description: |-
+        * `income` - przychód
+        * `expense` - wydatek
+        * `transfer` - przelew
+    TransferRequest:
+      type: object
+      description: T4 – przelew między kontami.
+      properties:
+        tag_ids:
+          type: array
+          items:
+            type: integer
+        account:
+          type: integer
+          description: Konto źródłowe
+        target_account:
+          type: integer
+          description: Konto docelowe
+        amount_gr:
+          type: integer
+          maximum: 1000000000000
+          minimum: 1
+          format: int64
+          description: Kwota w groszach (liczba całkowita > 0), np. 12345 = 123,45
+            zł
+        tx_date:
+          type: string
+          format: date
+        description:
+          type: string
+          default: ''
+          maxLength: 255
+      required:
+      - account
+      - amount_gr
+      - target_account
+      - tx_date
+    UserBrief:
+      type: object
+      properties:
+        id:
+          type: integer
+          readOnly: true
+        username:
+          type: string
+          title: Nazwa użytkownika
+          description: Wymagana. 150 lub mniej znaków. Jedynie litery, cyfry i @/./+/-/_.
+          pattern: ^[\w.@+-]+$
+          maxLength: 150
+        display_name:
+          type: string
+          readOnly: true
+      required:
+      - display_name
+      - id
+      - username
+    UserBriefRequest:
+      type: object
+      properties:
+        username:
+          type: string
+          minLength: 1
+          title: Nazwa użytkownika
+          description: Wymagana. 150 lub mniej znaków. Jedynie litery, cyfry i @/./+/-/_.
+          pattern: ^[\w.@+-]+$
+          maxLength: 150
+      required:
+      - username
+    UserTotals:
+      type: object
+      properties:
+        user_id:
+          type: integer
+        username:
+          type: string
+        display_name:
+          type: string
+        tx_count:
+          type: integer
+        total_gr:
+          type: integer
+        share_pct:
+          type: number
+          format: double
+      required:
+      - display_name
+      - share_pct
+      - total_gr
+      - tx_count
+      - user_id
+      - username
+  securitySchemes:
+    jwtAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+tags:
+- name: auth
+  description: Rejestracja, logowanie (JWT), profil
+- name: households
+  description: Gospodarstwa i członkostwo (T5)
+- name: accounts
+  description: Konta finansowe, kontrola sald (Q7)
+- name: categories
+  description: Słownik kategorii
+- name: tags
+  description: Tagi transakcji
+- name: transactions
+  description: Transakcje (T1–T4), eksport CSV (Q6)
+- name: limits
+  description: Limity miesięczne (T6), wykorzystanie (Q7)
+- name: recurring
+  description: Reguły cykliczne i generowanie (T7)
+- name: goals
+  description: Cele oszczędnościowe i wpłaty (T8), postęp (Q7)
+- name: reports
+  description: Raporty (Q1–Q5)

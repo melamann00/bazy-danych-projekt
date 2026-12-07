@@ -1,45 +1,40 @@
-"""Arytmetyka dat reguł cyklicznych (dzień miesiąca przycinany do długości miesiąca)."""
 import calendar
 from datetime import date, timedelta
 
+def first_of_month(d: date) -> date:
+    return d.replace(day=1)
+    
+def add_months(d: date, months: int) -> date:
+    index = d.year * 12 + (d.month - 1) + months
+    return date(index // 12, index % 12 + 1, 1)
 
-def clamp_day(year: int, month: int, day: int) -> date:
+def clamped(year: int, month: int, day: int) -> date:
     return date(year, month, min(day, calendar.monthrange(year, month)[1]))
 
+def month_range(month: date) -> tuple[date, date]:
+    start = first_of_month(month)
+    return start, add_months(start, 1)
 
-def add_months(year: int, month: int, n: int):
-    idx = year * 12 + (month - 1) + n
-    return idx // 12, idx % 12 + 1
-
-
-def first_run(frequency: str, start: date, day_of_month) -> date:
-    """Pierwszy termin reguły nie wcześniejszy niż start_date."""
+def occurrence_on_or_after(*, frequency: str, start_date: date, day_of_month: int | None, d: date) -> date:
+    d = max(d, start_date)
     if frequency == "weekly":
-        return start
+        weeks, rest = divmod((d - start_date).days, 7)
+        return start_date + timedelta(weeks=weeks + (1 if rest else 0))
     if frequency == "monthly":
-        cand = clamp_day(start.year, start.month, day_of_month)
-        if cand >= start:
-            return cand
-        y, m = add_months(start.year, start.month, 1)
-        return clamp_day(y, m, day_of_month)
-    cand = clamp_day(start.year, start.month, day_of_month)  # yearly
-    return cand if cand >= start else clamp_day(start.year + 1, start.month, day_of_month)
+        candidate = clamped(d.year, d.month, day_of_month)
+        if candidate < d:
+            nxt = add_months(d, 1)
+            candidate = clamped(nxt.year, nxt.month, day_of_month)
+        return candidate
+    if frequency == "yearly":
+        month = start_date.month
+        candidate = clamped(d.year, month, day_of_month)
+        if candidate < d:
+            candidate = clamped(d.year + 1, month, day_of_month)
+        return candidate
+    raise ValueError(f"Nieznana częstotliwość: {frequency}")
 
-
-def next_run(frequency: str, current: date, day_of_month, start: date) -> date:
-    """Termin po `current`; dzień liczony zawsze od day_of_month, nie od poprzedniej daty."""
-    if frequency == "weekly":
-        return current + timedelta(days=7)
-    if frequency == "monthly":
-        y, m = add_months(current.year, current.month, 1)
-        return clamp_day(y, m, day_of_month)
-    return clamp_day(current.year + 1, start.month, day_of_month)
-
-
-def month_start(d: date) -> date:
-    return d.replace(day=1)
-
-
-def next_month_start(d: date) -> date:
-    y, m = add_months(d.year, d.month, 1)
-    return date(y, m, 1)
+def next_occurrence(*, frequency: str, start_date: date, day_of_month: int | None, after: date) -> date:
+    return occurrence_on_or_after(
+        frequency=frequency, start_date=start_date, day_of_month=day_of_month, d=after + timedelta(days=1)
+    )
